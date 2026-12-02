@@ -179,7 +179,7 @@ def check_receipts(report_text, journal, run_nonce):
     green = None
     if any(not NEGATION_RE.search(m.group(0)) for m in GREEN_RE.finditer(text)):
         # shortcut: the run's last receipt stands for the oracle; bind it by
-        # cmd_sha once a run wraps more than one command (brief 71, L2).
+        # cmd_sha once a run wraps more than one command.
         if not run:
             green = "unproven"
         else:

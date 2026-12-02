@@ -14,10 +14,10 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent.parent
 README = Path(os.environ.get("README_UNDER_TEST") or ROOT / "README.md")
 # Counts of the Status column; a change of count is a decision, made here and in the README together.
-EXPECTED_STATUS = {"proven": 20}
+EXPECTED_STATUS = {"proven": 21}
 # "N passed" lines that report one test file (CONTRIBUTING.md's worked mutation example), not the whole suite.
 SINGLE_FILE_RUNS = {("CONTRIBUTING.md", "7"), ("CONTRIBUTING.md", "8")}
-NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20}
+NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "twenty-one": 21}
 
 
 def numbered_lines():
@@ -108,7 +108,7 @@ class TestReadme(unittest.TestCase):
         for n, row in self.layer_rows:
             self.assertGreaterEqual(len(row), 2, "README.md:%d: row without a Status cell" % n)
         for status, expected in EXPECTED_STATUS.items():
-            hits = [n for n, row in self.layer_rows if row[1].split(",")[0] == status]
+            hits = [n for n, row in self.layer_rows if row[1].split(",", 1)[0].split(" on ", 1)[0] == status]
             self.assertEqual(
                 len(hits), expected, "README.md: %d rows '%s', %d expected, at lines %s" % (len(hits), status, expected, hits)
             )
@@ -116,7 +116,7 @@ class TestReadme(unittest.TestCase):
 
     def test_prose_proven_count_matches_the_table(self):
         text = " ".join(line for _, line in self.lines)
-        m = re.search(r"(\w+) layers are \*\*proven\*\*", text)
+        m = re.search(r"([\w-]+) layers are \*\*proven\*\*", text)
         self.assertTrue(m, "README.md: the sentence counting proven layers is gone")
         self.assertEqual(NUMBER_WORDS.get(m.group(1).lower()), EXPECTED_STATUS["proven"])
 

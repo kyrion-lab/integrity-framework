@@ -2,7 +2,7 @@
 """PreToolUse gate on Bash: the PARENT agent does not send to the network what
 only the Quarantine reader said.
 
-WHY (brief 72, point 5, "effects after reading"; no incident behind it): the
+WHY (quarantine flow review, point 5, "effects after reading"; no incident behind it): the
 reader has no hands (agents/researcher.example.md and quarantine-reader-gate.py),
 so an injected page can only act through the parent, by getting the parent to
 copy a URL, a host or a piece of text from the reader's report into a shell
@@ -14,12 +14,21 @@ Design:
   the results of the parent's Agent/Task calls whose `subagent_type` is the
   reader (case and surrounding spaces ignored); the report of a reader run in
   the background, which comes back as a user line typed by no one (an `origin`
-  key, e.g. `task-notification`; its `<tool-use-id>` says whose report it is,
+  key other than `{"kind": "human"}`, e.g. `task-notification`; its `<tool-use-id>` says whose report it is,
   and a line without one counts as the reader's); and any compaction summary,
   which stands in for the lines it replaced, the reader's included.
+  Also the reader's: a sub-agent hand-back (an isMeta `peer` line with `handback`, read BEFORE the
+  isMeta skip) whose `senderTaskId` is the agentId of a reader call or is unknown; and a notification
+  with no `<tool-use-id>` but a `<task-id>` (header only) joined the same way to the agentId printed in
+  the launch ack. A non-reader's stays out of scope, as do peer messages without `handback`; a line
+  with neither id (a Stop hook feedback) counts as the reader's.
+- Terminal input commands are treated as outbound channels because they can
+  send reader text into another session.
 - Trusted text: what a human typed, i.e. the parent transcript's user
   messages that are not tool results, meta lines, compaction summaries or
-  lines with an `origin`.
+  lines with an `origin` (except `{"kind": "human"}` with that exact string, which
+  Claude Code also writes on a typed message; any other origin, a missing kind,
+  a non-dict or a non-string kind stays untrusted).
 - Tainted: a host, or a run of 24 characters or more (whitespace runs folded
   to one space, case ignored), found in the untrusted text and NOT in the
   human's text.
@@ -61,6 +70,7 @@ What this gate does NOT cover:
   `>`/`tee` and matched as typed, lift it when the Write tool gets a PostToolUse
   taint hook (copies, interpreters) and when the flagged journal shows a glob
   or variable upload (expand them against the recorded names then).
+- Shell expansions are outside the scope of literal quote and escape normalization.
 - Text the reader's output was turned into: encoded, translated, cut under 24
   characters, or rewritten by the parent.
 - After a compaction, the summary is all the gate has of the lines it replaced:
@@ -117,6 +127,13 @@ NETWORK = re.compile(
     r"|://|/dev/(?:tcp|udp)/"
     r"|urllib|requests\.|http\.client|httpx|aiohttp|socket|fetch\(|XMLHttpRequest|Net::HTTP|LWP|IO::Socket",
     re.I)
+# Recognize terminal input tools regardless of their subcommand.
+KEYSTROKE = re.compile(r"\b(?:tmux|screen|byobu|xdotool|kitty)\b", re.I)
+
+
+def unquote(command: str) -> str:
+    """The command as the shell would glue it: t'm'ux, tm\\ux and a backslash-newline fold away."""
+    return re.sub(r"\\(.)|['\"]", lambda m: m.group(1) or "", command.replace("\\\n", ""), flags=re.S)
 
 
 def fold(text: str) -> str:
@@ -136,9 +153,13 @@ def block_text(content) -> str:
     return ""
 
 
+AGENT_ID = re.compile(r"agentId:\s*([0-9A-Za-z]+)")
+TASK_ID = re.compile(r"<task-id>\s*([^<\s]+)\s*</task-id>")
+
+
 def split_transcript(events):
-    """(untrusted text, human text) of the parent's transcript."""
-    reader_ids, known_ids, results, notes, untrusted, human = set(), set(), {}, [], [], []
+    """(untrusted text, human text, unknown id seen) of the parent's transcript."""
+    reader_ids, known_ids, agent_calls, results, notes, untrusted, human = set(), set(), set(), {}, [], [], []
     for ev in events:
         if not isinstance(ev, dict):
             continue
@@ -151,6 +172,7 @@ def split_transcript(events):
             if b.get("type") == "tool_use":
                 known_ids.add(b.get("id"))
             if b.get("type") == "tool_use" and b.get("name") in ("Agent", "Task"):
+                agent_calls.add(b.get("id"))
                 kind = (b.get("input") or {}).get("subagent_type") if isinstance(b.get("input"), dict) else None
                 if isinstance(kind, str) and kind.strip().casefold() == READER:
                     reader_ids.add(b.get("id"))
@@ -158,23 +180,52 @@ def split_transcript(events):
                 results[b.get("tool_use_id")] = block_text(b.get("content"))
         if ev.get("type") != "user":
             continue
+        origin = ev.get("origin")
         if ev.get("isCompactSummary"):
             untrusted.append(block_text(content))
+        elif isinstance(origin, dict) and origin.get("kind") == "peer" and "handback" in origin:
+            # before the isMeta skip: a sub-agent's hand-back is its report; other peer messages stay out
+            sid = origin.get("senderTaskId")
+            body = origin.get("body")   # an empty `content` must not empty the report: read both
+            text = "\n".join(t for t in (block_text(content), body if isinstance(body, str) else "") if t)
+            notes.append(("agent", sid if isinstance(sid, str) and sid else None, text))
         elif ev.get("isMeta"):
             continue
-        elif ev.get("origin") is not None:
+        elif origin is not None and not (isinstance(origin, dict) and origin.get("kind") == "human"):
             text = block_text(content)
-            m = TOOL_USE_ID.search(text.split("<result>", 1)[0])   # an id inside the report is the page's, not ours
-            notes.append((m.group(1) if m else None, text))
+            head = text.split("<result>", 1)[0]   # an id inside the report is the page's, not ours
+            m, t = TOOL_USE_ID.search(head), TASK_ID.search(head)
+            if m:
+                notes.append(("tool", m.group(1), text))
+            elif t:
+                notes.append(("agent", t.group(1), text))
+            else:
+                notes.append((None, None, text))
         else:
             if isinstance(content, str):
                 human.append(content)
             else:
                 human.extend(b["text"] for b in blocks if isinstance(b, dict) and b.get("type") == "text"
                              and isinstance(b.get("text"), str))
+    # agentId (printed in the launch ack of an Agent call) -> the calls that printed it
+    agent_calls_of = {}
+    for call in agent_calls:
+        for a in AGENT_ID.findall(results.get(call, "")):
+            agent_calls_of.setdefault(a, set()).add(call)
     untrusted += [results.get(i, "") for i in reader_ids]
-    unknown = any(i is not None and i not in known_ids for i, _ in notes)
-    untrusted += [text for i, text in notes if i is None or i in reader_ids or i not in known_ids]
+    unknown = False
+    for how, i, text in notes:
+        if how == "tool":
+            bad = i in reader_ids or i not in known_ids
+            unknown = unknown or i not in known_ids
+        elif how == "agent":   # a reader's, or unknown (fail-closed); a non-reader's stays out of scope
+            calls = agent_calls_of.get(i)
+            bad = not calls or bool(calls & reader_ids)
+            unknown = unknown or not calls
+        else:                  # no id at all (a Stop hook feedback, say): the reader's
+            bad = True
+        if bad:
+            untrusted.append(text)
     return "\n".join(untrusted), "\n".join(human), unknown
 
 
@@ -223,6 +274,7 @@ def names_tainted_file(command: str, session: str) -> bool:
 
 def remember_files(command: str, session: str):
     names = written_files(command)
+    names |= {unquote(n) for n in names}   # a name cut by quotes is recalled glued (frap''pe.conf -> frappe.conf)
     if names:
         try:
             os.makedirs(STATE_DIR, exist_ok=True)
@@ -268,9 +320,11 @@ def main():
         block("no-transcript", "a Bash call is refused when the gate cannot read the transcript")
     reader, human, unknown = split_transcript(load_transcript(path, limit=0))
     # No early exit on an empty reader: a compaction can drop it, the file memory outlives it.
-    host, run = tainted_host(command, reader, human), tainted_run(command, reader, human)
-    net = NETWORK.search(command)
-    named = not (host or run) and (net or written_files(command)) and names_tainted_file(command, session)
+    both = (command, unquote(command))   # the host and the run are cut by quotes as easily as the tool name
+    host = any(tainted_host(c, reader, human) for c in both)
+    run = any(tainted_run(c, reader, human) for c in both)
+    net = any(NETWORK.search(c) or KEYSTROKE.search(c) for c in both)
+    named = not (host or run) and (net or written_files(command)) and any(names_tainted_file(c, session) for c in both)
     if net and named:
         block("file", "this command can reach the network and names a file that earlier carried text "
                       "seen only in the reader's output")

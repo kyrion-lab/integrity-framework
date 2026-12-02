@@ -25,6 +25,7 @@ The Integrity Framework borrows ideas from these open projects. Thank you to the
 - [mattpocock/skills](https://github.com/mattpocock/skills): Writing for agents: the target before the prohibition.
 - [nexu-io/open-design](https://github.com/nexu-io/open-design): Craft/form-validation.md (form validation rules) and the pricing-page structure.
 - [nousresearch/hermes-agent](https://github.com/nousresearch/hermes-agent): Forked as the base of the Atlas agent.
+- [nvidia/skillspector](https://github.com/nvidia/skillspector): Scanner invoked by Skill Guard.
 - [nutlope/hallmark](https://github.com/nutlope/hallmark): Scored six-axis critique next to the deliverable.
 - [obra/superpowers](https://github.com/obra/superpowers): Engineering skills forked (MIT).
 - [omnigent-ai/omnigent](https://github.com/omnigent-ai/omnigent): An effect applies only on explicit accept.

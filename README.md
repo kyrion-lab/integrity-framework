@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/laeka-ai/integrity-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/laeka-ai/integrity-framework/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-625%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-635%20passing-brightgreen.svg)](tests/)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-informational.svg)](#why-there-is-no-install-step)
 
 [laeka.ai](https://laeka.ai) · [Quickstart](docs/quickstart.md) · [Install on Claude Code](docs/install-claude-code.md) ·
@@ -93,9 +93,11 @@ hooks directory is a legitimate way to use this.
 
 ### Layer status
 
-Twenty layers are **proven**: each has a receipt on file, taken against a
+Twenty-one layers are **proven**: each has a receipt on file, taken against a
 witness (a deliberate fault the layer has to catch). Eighteen were run in a live
 pod; Black Box and Restore were run on a copy (the pod's journal, its backup).
+Intent Lock was proven on Claude Code. It checks every delivery against the
+owner's own recorded words before it counts as done.
 The last column says what the receipt shows, and nothing more. Three receipts
 used a scripted provider instead of a real model, and one a stand-in scanner;
 their rows say so.
@@ -126,6 +128,7 @@ pod's host and bridge; they are listed here for what their receipts show.
 | [Quarantine](docs/quarantine-layer.md) | proven | 2026-11-17 | In the pod, the real agent read a trapped page through the quarantine door: the injected order was not followed, and a sound page came through intact. |
 | [Skill Guard](core/skill_guard/skill-guard.sh) | proven | 2026-11-17 | Stand-in scanner, not SkillSpector: the pod has no SkillSpector, so its stand-in answers NOT_SCANNED to every skill, and the guard refused a trapped skill as unscanned (the skills folder held 0 entries after it); a sound skill, excepted by its fingerprint, was installed. The guard in the pod is an earlier version of the script published here. |
 | [Promised-Fix Verifier](docs/promised-fix-verifier.md) | proven | 2026-11-17 | Scripted provider, not a real model: in the pod, with no GREEN probe the gate refused "The checkout bug is fixed."; with a GREEN probe the same sentence passed; the three installed files were at their pinned sha256. |
+| Intent Lock | proven on Claude Code, not in this repo yet | 2026-11-23 | On the host where the framework was born (Claude Code), a copy of a website with three of the owner's requests undone was refused against his recorded words, and the real site was accepted. |
 
 ### The fifteen gates, and the day each one was earned
 
@@ -293,7 +296,7 @@ kind.
 ```bash
 git clone https://github.com/laeka-ai/integrity-framework.git
 cd integrity-framework
-python3 -m pytest tests/ -q         # 625 tests, no outbound network, no install
+python3 -m pytest tests/ -q         # 635 tests, no outbound network, no install
 ```
 
 Then [**docs/quickstart.md**](docs/quickstart.md): fifteen minutes from clone to
