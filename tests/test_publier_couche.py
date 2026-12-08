@@ -174,6 +174,17 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(B)
         self.assertNotIn("PreToolUse", json.loads(settings.read_text()).get("hooks", {}))
 
+    def test_origin_from_an_older_installer_is_migrated(self):
+        self.install(A)
+        origin = self.claude / "integrity" / ".origin.json"
+        data = json.loads(origin.read_text())
+        del data["events"]  # as an installer from before the "events" key wrote it
+        origin.write_text(json.dumps(data))
+        self.install(B)
+        self.uninstall(A)
+        self.uninstall(B)
+        self.assertEqual(self.left(), [])
+
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
         keep = self.claude / "settings.json.bak-manuel"

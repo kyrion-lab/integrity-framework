@@ -503,6 +503,10 @@ def wire(rec, origin):
     hooks = data.setdefault("hooks", {})
     # the user's events, shared by all layers in origin.json: kept up to date BEFORE this install adds anything.
     # An empty event is his (he emptied it, or it was there); an event gone from settings.json is no longer his.
+    if "events" not in origin and os.path.exists(ORIGIN):  # written by an older installer: migrate it once
+        made = {a["event"] for r in ([rec] if rec else []) + others() for a in r["added"] if a["new_event"]}
+        origin["events"] = sorted(set(hooks) - made)
+        write_json(ORIGIN, origin)
     if "events" in origin:
         users = (set(origin["events"]) & set(hooks)) | {ev for ev, gs in hooks.items() if not gs}
         if users != set(origin["events"]):
