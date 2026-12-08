@@ -115,33 +115,64 @@ LAYERS = {
         "hooks": [],
         "tests": ["tests/test_watch.py"],
     },
-    "gates": {
-        "title": "Gates",
-        "what": "The Claude Code gate battery: destructive commands, dry runs, scope, settings, interlock and more.",
-        "doc": "docs/gates",
-        "files": [HOOKS + "/" + n for n in (
-            "destructive-command-gate.py", "destructive-dry-run-gate.py", "grep-quantifier-gate.py",
-            "home-prefix-gate.py", "hook-retire-gate.py", "interlock-gate.py", "interlock-stamp.py",
-            "isolated-llm-measure-gate.py", "memory-verdict-gate.py", "pgrep-self-gate.py",
-            "response-length-gate.py", "scope-stamp.py", "scope-write-gate.py", "set-e-inert-gate.py",
-            "settings-go-gate.py", "shell-false-success-gate.py", "workflow-gate.py")] + ["docs/gates"],
-        "hooks": [("PreToolUse", "Bash", "home-prefix-gate.py"),
-                  ("PreToolUse", "Bash", "grep-quantifier-gate.py"),
-                  ("PreToolUse", "Bash", "destructive-command-gate.py"),
-                  ("PreToolUse", "Bash", "hook-retire-gate.py"),
-                  ("PreToolUse", "Write|Edit|MultiEdit", "interlock-gate.py"),
-                  ("PreToolUse", "Write|Edit|MultiEdit", "settings-go-gate.py"),
-                  ("PreToolUse", "Write|Edit|MultiEdit", "shell-false-success-gate.py"),
-                  ("PreToolUse", "Write|Edit|MultiEdit", "destructive-dry-run-gate.py"),
-                  ("PreToolUse", "Write|Edit|MultiEdit", "isolated-llm-measure-gate.py"),
-                  ("PreToolUse", "Write|Edit|MultiEdit", "memory-verdict-gate.py")],
-        "tests": ["tests/test_hook_helper.py"] + ["tests/test_%s.py" % n for n in (
-            "destructive_command_gate", "destructive_dry_run_gate", "grep_quantifier_gate", "home_prefix_gate",
-            "hook_retire_gate", "interlock_gate", "isolated_llm_measure_gate", "memory_verdict_gate",
-            "pgrep_self_gate", "response_length_gate", "scope_write_gate", "set_e_inert_gate",
-            "settings_go_gate", "shell_false_success_gate", "workflow_gate")],
-    },
 }
+
+LAYERS["skill-guard"]["limits"] = [
+    "SkillSpector (https://github.com/NVIDIA/SkillSpector) is not bundled: install it "
+    "(`pipx install git+https://github.com/NVIDIA/SkillSpector`) or point `$SKILLSPECTOR` at its binary. "
+    "Without it the guard refuses every skill (it never passes by default)."]
+
+# One repository per gate hook of adapters/claude-code/hooks (every *-gate.py that no module above owns).
+# name: (event, matcher, what it is for, extra files the hook or its test needs).
+# Wiring follows adapters/claude-code/settings*.example.json; the five gates no example wires
+# (pgrep-self, set-e-inert, scope-write's NotebookEdit, workflow, response-length) follow their own doc/docstring.
+WE = "Write|Edit|MultiEdit"
+GATES = {
+    "destructive-command": ("PreToolUse", "Bash", "Blocks destructive and privilege-escalation shell commands "
+                            "until an explicit authorization tag is written into the command.", []),
+    "destructive-dry-run": ("PreToolUse", WE, "Refuses a disk-destroying shell script written for a human "
+                            "unless it runs dry by default.", []),
+    "grep-quantifier": ("PreToolUse", "Bash", "Blocks shadowed `grep` calls with several bounded quantifiers, "
+                        "the shape that blows up ugrep.", []),
+    "home-prefix": ("PreToolUse", "Bash", "Blocks any command prefixed with a `HOME=` assignment.", []),
+    "hook-retire": ("PreToolUse", "Bash", "A live hook is never renamed or deleted in place, only copied "
+                    "(blocks mv, git mv, rm, unlink on a live hooks directory).", []),
+    "interlock": ("PreToolUse", WE, "A substantial edit is never made without a preparation step proved on "
+                  "disk inside its validity window.", [HOOKS + "/interlock-stamp.py"]),
+    "isolated-llm-measure": ("PreToolUse", WE, "An LLM you measure runs in a neutral directory: blocks a "
+                             "headless agent-CLI subprocess written without an explicit `cwd=`.", []),
+    "memory-verdict": ("PreToolUse", WE, "A memory note carries its verdict on top, and the index line agrees "
+                       "with it (status marker).", []),
+    "pgrep-self": ("PreToolUse", "Bash", "Repairs or blocks `pgrep -f` / `pkill -f` whose pattern matches its "
+                   "own command line (a wait that never ends, a kill of its own shell).",
+                   [HOOKS + "/set-e-inert-gate.py"]),
+    "response-length": ("Stop", "", "Refuses an answer that buries the operator under pages of prose "
+                        "(word ceiling on the last message).", []),
+    "scope-write": ("PreToolUse", WE + "|NotebookEdit", "An agent writes only inside its own perimeter "
+                    "(`HARNESS_WRITE_SCOPE`).", [HOOKS + "/scope-stamp.py"]),
+    "set-e-inert": ("PreToolUse", "Bash", "Blocks a command whose first instruction is `set -e`: inside the "
+                    "agent's Bash tool it stops nothing.", []),
+    "settings-go": ("PreToolUse", WE, "A standing settings file is never edited without an explicit human GO.", []),
+    "shell-false-success": ("PreToolUse", WE, "Blocks shell shapes that make a script report the opposite of "
+                            "the truth (false success, false failure).", []),
+    "workflow": ("PreToolUse", "Workflow", "Checks a `Workflow` script before it runs: no deterministic job "
+                 "handed to sub-agents, no unbounded fan-out.", []),
+}
+for _g, (_ev, _m, _what, _extra) in GATES.items():
+    _doc = "docs/gates/%s-gate.md" % _g
+    LAYERS["gate-" + _g] = {
+        "title": "%s gate" % _g,
+        "what": _what,
+        "doc": _doc if os.path.isfile(os.path.join(ROOT, _doc)) else None,
+        "files": [HOOKS + "/%s-gate.py" % _g] + _extra,
+        "hooks": [(_ev, _m, "%s-gate.py" % _g)],
+        "tests": ["tests/test_%s_gate.py" % _g.replace("-", "_")],
+    }
+
+IMPORT_LIMIT = ("The build proves the copied framework modules by loading every Python file once, at top level: "
+                "a module imported only inside a function, under `if __name__ == \"__main__\"`, or by name "
+                "through importlib behind an `except ImportError`, is not proven by that load. The layer's own "
+                "tests (run by install.sh before anything is wired) are what cover those paths.")
 
 SKIP = {"__pycache__", ".gitkeep"}
 
@@ -267,9 +298,16 @@ Full framework and documentation: https://github.com/kyrion-lab/integrity-framew
 bash install.sh
 ```
 
-Installs into `~/.claude/integrity/{slug}/`, {wiring}, runs the layer's
-tests and prints the verdict. `bash install.sh --desinstaller` removes exactly what
-it added. Requires `python3` (standard library only).
+Copies the layer to a staging directory, runs its tests there, and only on GREEN
+moves it to `~/.claude/integrity/{slug}/` and {wiring}. A RED run leaves the
+installed version and `settings.json` as they were. `bash install.sh --desinstaller`
+removes exactly what it added: the hooks it wired (groups and events it did not
+create are kept), and the files listed in MANIFEST (a file you added or changed is
+kept). Installs and uninstalls of any layer are serialized by a lock on `$HOME`.
+
+## Requirements / limits
+
+{limits}
 
 Generated from integrity-framework at `{sha}` (see MANIFEST). Do not edit here:
 changes go to the framework repository.
@@ -277,141 +315,288 @@ changes go to the framework repository.
 
 
 INSTALL = r'''#!/usr/bin/env bash
-# install.sh -- installs the "{slug}" layer of the Integrity Framework into Claude Code.
-#   bash install.sh                 copy to ~/.claude/integrity/{slug}/, wire its hooks, run its tests
+# install.sh -- installs the "@SLUG@" layer of the Integrity Framework into Claude Code.
+#   bash install.sh                 stage, test, then install to ~/.claude/integrity/@SLUG@/ and wire its hooks
 #   bash install.sh --desinstaller  remove exactly what install added (settings.json restored)
 # Generated by integrity-framework tools/publier-couche. Stdlib python3 only.
 set -euo pipefail
+command -v python3 >/dev/null || { echo "install.sh: python3 is required" >&2; exit 1; }
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec python3 -I - "$SRC" "${1:-}" <<'PY'
+import fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 
-LAYER="{slug}"
-SRC="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
-DEST="$HOME/.claude/integrity/$LAYER"
-SETTINGS="$HOME/.claude/settings.json"
-RECORD="$HOME/.claude/integrity/.$LAYER.installed.json"
-HOOKS_JSON='{hooks_json}'
+SRC, ARG = sys.argv[1], sys.argv[2]
+LAYER = "@SLUG@"
+SPEC = @SPEC@
+HOME = os.path.expanduser("~")
+CLAUDE = os.path.join(HOME, ".claude")
+BASE = os.path.join(CLAUDE, "integrity")
+DEST = os.path.join(BASE, LAYER)
+SETTINGS = os.path.join(CLAUDE, "settings.json")
+RECORD = os.path.join(BASE, "." + LAYER + ".installed.json")
+UMASK = os.umask(0o022); os.umask(UMASK)
+CLAUDE_EXISTED = os.path.isdir(CLAUDE)
 
-command -v python3 >/dev/null || {{ echo "install.sh: python3 is required" >&2; exit 1; }}
 
-merge() {{  # merge() add|remove : edits settings.json, keeps the record of what was added
-  python3 -I - "$1" "$SETTINGS" "$RECORD" "$DEST" "$HOOKS_JSON" <<'PY'
-import json, os, shlex, shutil, sys, time
-mode, settings, record, dest, spec = sys.argv[1:6]
-spec = json.loads(spec)
+def say(msg):
+    print("integrity-%s: %s" % (LAYER, msg), flush=True)
+
+
+def die(msg):
+    sys.stderr.write("install.sh: %s\n" % msg)
+    sys.exit(1)
+
 
 def load(p):
     with open(p, encoding="utf-8") as f:
         return json.load(f)
 
-def write(p, data):
-    tmp = p + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, p)
 
-rec = load(record) if os.path.exists(record) else None
-if mode == "add":
-    existed = os.path.exists(settings)
-    data = load(settings) if existed else {{}}
+def put_text(p, text):
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def write_json(p, data):
+    """Atomic replace; the file keeps the mode it had (a new file gets the umask default)."""
+    d = os.path.dirname(p)
+    os.makedirs(d, exist_ok=True)
+    mode = (os.stat(p).st_mode & 0o7777) if os.path.exists(p) else (0o666 & ~UMASK)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
+    os.close(fd)
+    try:
+        put_text(tmp, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.chmod(tmp, mode)
+        os.replace(tmp, p)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def sha256(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def manifest(d):
+    """rel path -> sha256, read from d/MANIFEST (the files this layer ships)."""
+    out, p = {}, os.path.join(d, "MANIFEST")
+    if os.path.isfile(p):
+        for line in open(p, encoding="utf-8"):
+            m = re.match(r"^([0-9a-f]{64})  (.+)$", line.rstrip("\n"))
+            if m:
+                out[m.group(2)] = m.group(1)
+    return out
+
+
+def run_tests(d):
+    state = tempfile.mkdtemp(prefix="integrity-state-")
+    env = dict(os.environ, HARNESS_STATE_DIR=state, PYTHONDONTWRITEBYTECODE="1")
+    try:
+        r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
+                           cwd=d, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    finally:
+        shutil.rmtree(state, ignore_errors=True)
+    out = r.stdout + r.stderr
+    ran = re.findall(r"^Ran (\d+) tests? in ", out, re.M)
+    skipped = re.findall(r"skipped=(\d+)", out)
+    n, k = (int(ran[-1]) if ran else 0), (int(skipped[-1]) if skipped else 0)
+    label = "Ran %d test%s%s" % (n, "" if n == 1 else "s", (", %d skipped" % k) if k else "")
+    return r.returncode == 0 and n > k, label, out
+
+
+def wire(rec):
+    existed = os.path.exists(SETTINGS)
+    data = load(SETTINGS) if existed else {}
     if rec is None:
-        rec = {{"layer": os.path.basename(dest), "settings_existed": existed, "backup": None, "added": [],
-               "hooks_existed": "hooks" in data}}
+        rec = {"layer": LAYER, "settings_existed": existed, "backup": None, "added": [],
+               "hooks_existed": "hooks" in data, "claude_existed": CLAUDE_EXISTED}
     if existed:
-        stem = "%s.bak-%s-%s" % (settings, rec["layer"], time.strftime("%Y%m%d-%H%M%S"))
+        stem = "%s.bak-%s-%s" % (SETTINGS, LAYER, time.strftime("%Y%m%d-%H%M%S"))
         backup, n = stem, 1
-        while os.path.exists(backup):  # never overwrite a backup (two installs in one second)
+        while os.path.exists(backup):  # never overwrite a backup
             backup, n = "%s.%d" % (stem, n), n + 1
-        shutil.copy2(settings, backup)
+        shutil.copy2(SETTINGS, backup)
         if rec["backup"] is None:
             rec["backup"] = backup  # the pre-install state, kept across re-installs
         print("backup: " + backup)
-    hooks = data.setdefault("hooks", {{}})
-    for event, matcher, script in spec:
+    hooks = data.setdefault("hooks", {})
+    for event, matcher, script in SPEC:
         parts = script.split()
-        cmd = " ".join(["python3", shlex.quote("%s/adapters/claude-code/hooks/%s" % (dest, parts[0]))] + parts[1:])
+        cmd = " ".join(["python3", shlex.quote("%s/adapters/claude-code/hooks/%s" % (DEST, parts[0]))] + parts[1:])
+        new_event = event not in hooks
         groups = hooks.setdefault(event, [])
         if any(h.get("command") == cmd for g in groups if g.get("matcher", "") == matcher
                for h in g.get("hooks", [])):
             continue  # already wired: idempotent
         group = next((g for g in groups if g.get("matcher", "") == matcher), None)
+        entry = {"event": event, "matcher": matcher, "command": cmd, "new_event": new_event,
+                 "new_group": group is None, "group_had_hooks": group is not None and "hooks" in group}
         if group is None:
-            group = {{"matcher": matcher, "hooks": []}}
+            group = {"matcher": matcher, "hooks": []}
             groups.append(group)
-        group.setdefault("hooks", []).append({{"type": "command", "command": cmd}})
-        rec["added"].append([event, matcher, cmd])
+        group.setdefault("hooks", []).append({"type": "command", "command": cmd})
+        rec["added"].append(entry)
         print("wired: %s [%s] %s" % (event, matcher or "*", script))
-    os.makedirs(os.path.dirname(settings), exist_ok=True)
-    write(record, rec)
-    write(settings, data)
-else:
-    if rec is None:
-        print("nothing recorded for this layer: settings.json untouched"); sys.exit(0)
-    data = load(settings) if os.path.exists(settings) else {{}}
-    hooks = data.get("hooks", {{}})
-    for event, matcher, cmd in rec["added"]:
-        groups = hooks.get(event, [])
-        emptied = []
-        for g in groups:
-            if g.get("matcher", "") == matcher and any(h.get("command") == cmd for h in g.get("hooks", [])):
-                g["hooks"] = [h for h in g["hooks"] if h.get("command") != cmd]
-                if not g["hooks"]:
-                    emptied.append(g)
-        if event in hooks:
-            hooks[event] = [g for g in groups if not any(g is e for e in emptied)]
-            if not hooks[event] and emptied:
-                del hooks[event]
-        print("unwired: %s [%s] %s" % (event, matcher or "*", os.path.basename(shlex.split(cmd)[1])))
+    write_json(RECORD, rec)
+    write_json(SETTINGS, data)
+
+
+def unwire(rec):
+    data = load(SETTINGS) if os.path.exists(SETTINGS) else {}
+    hooks = data.get("hooks", {})
+    for e in rec["added"]:
+        groups = hooks.get(e["event"], [])
+        for g in list(groups):
+            if g.get("matcher", "") != e["matcher"] or not any(h.get("command") == e["command"]
+                                                               for h in g.get("hooks", [])):
+                continue
+            g["hooks"] = [h for h in g["hooks"] if h.get("command") != e["command"]]
+            if not g["hooks"]:
+                if e["new_group"]:
+                    groups.remove(g)  # a group this install created, now empty
+                elif not e["group_had_hooks"]:
+                    del g["hooks"]  # the group had no hooks key before: give it back as it was
+        if e["event"] in hooks and not groups and e["new_event"]:
+            del hooks[e["event"]]
+        print("unwired: %s [%s] %s" % (e["event"], e["matcher"] or "*",
+                                       os.path.basename(shlex.split(e["command"])[1])))
     if "hooks" in data and not hooks and not rec.get("hooks_existed", False):
         del data["hooks"]
     original = load(rec["backup"]) if rec.get("backup") and os.path.exists(rec["backup"]) else None
     if not rec["settings_existed"] and not data:
-        if os.path.exists(settings):
-            os.remove(settings)
+        if os.path.exists(SETTINGS):
+            os.remove(SETTINGS)
         print("settings.json removed (install had created it)")
     elif original is not None and original == data:
-        shutil.copy2(rec["backup"], settings)  # same content: restore the exact original bytes
+        shutil.copyfile(rec["backup"], SETTINGS)  # same content: original bytes, current mode kept
         print("settings.json restored from " + rec["backup"])
-    else:
-        write(settings, data)
+    elif os.path.exists(SETTINGS) or data:
+        write_json(SETTINGS, data)
         print("settings.json: layer hooks removed, other changes since install kept")
-    os.remove(record)
+
+
+def remove_shipped(d):
+    """Remove the files MANIFEST lists (unchanged ones only), MANIFEST, the bytecode of shipped .py files,
+    then the directories left empty. Returns what was kept."""
+    files = manifest(d)
+    kept = []
+    for rel, digest in files.items():
+        p = os.path.join(d, rel)
+        if os.path.isfile(p) and not os.path.islink(p) and sha256(p) == digest:
+            os.remove(p)
+        elif os.path.lexists(p):
+            kept.append(rel + " (changed since install)")
+    if os.path.isfile(os.path.join(d, "MANIFEST")):
+        os.remove(os.path.join(d, "MANIFEST"))
+    shipped_py = {os.path.splitext(r)[0] for r in files if r.endswith(".py")}
+    for base, dirs, names in os.walk(d, topdown=False):
+        if os.path.basename(base) == "__pycache__":
+            parent = os.path.relpath(os.path.dirname(base), d)
+            for n in names:
+                if n.endswith(".pyc") and os.path.normpath(os.path.join(parent, n.split(".")[0])) in shipped_py:
+                    os.remove(os.path.join(base, n))
+        try:
+            os.rmdir(base)
+        except OSError:
+            pass
+    if os.path.isdir(d):
+        for base, _, names in os.walk(d):
+            kept += [os.path.relpath(os.path.join(base, n), d) for n in names]
+    return sorted(set(kept))
+
+
+def carry_user_files(old, new):
+    """Files the user added to the previous install (not in its MANIFEST, absent from the new one) move over."""
+    shipped = set(manifest(old)) | {"MANIFEST"}
+    for base, dirs, names in os.walk(old):
+        dirs[:] = [x for x in dirs if x != "__pycache__"]
+        for n in names:
+            rel = os.path.relpath(os.path.join(base, n), old)
+            if rel not in shipped and not os.path.lexists(os.path.join(new, rel)):
+                os.makedirs(os.path.dirname(os.path.join(new, rel)), exist_ok=True)
+                os.rename(os.path.join(old, rel), os.path.join(new, rel))
+                print("kept your file: " + rel)
+
+
+def tidy(claude_existed):
+    for d in (BASE,) + (() if claude_existed else (CLAUDE,)):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+
+
+def install():
+    rec = load(RECORD) if os.path.exists(RECORD) else None
+    if os.path.isdir(DEST) and rec is None and os.listdir(DEST):
+        die("%s exists and was not installed by this script; refusing to overwrite it" % DEST)
+    os.makedirs(BASE, exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".%s.new-" % LAYER, dir=BASE)
+    try:
+        shutil.copytree(SRC, stage, symlinks=True, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        say("running the layer tests in a staging copy (nothing installed or wired yet)")
+        ok, label, out = run_tests(stage)
+        if not ok:
+            fd, log = tempfile.mkstemp(prefix="integrity-%s-tests-" % LAYER, suffix=".log")
+            os.close(fd)
+            put_text(log, out)
+            sys.stderr.write("\n".join(out.splitlines()[-20:]) + "\n")
+            sys.stderr.write("VERDICT: RED (%s; installed version and settings.json untouched; full log: %s)\n"
+                             % (label, log))
+            sys.exit(1)
+        old = None
+        if os.path.lexists(DEST):
+            old = tempfile.mkdtemp(prefix=".%s.old-" % LAYER, dir=BASE)
+            os.rmdir(old)
+            os.rename(DEST, old)
+        os.rename(stage, DEST)
+        stage = None
+        try:
+            wire(rec)
+        except BaseException:
+            shutil.rmtree(DEST, ignore_errors=True)
+            if old:
+                os.rename(old, DEST)  # the previous version comes back
+            raise
+        if old:
+            carry_user_files(old, DEST)
+            shutil.rmtree(old, ignore_errors=True)
+        print("VERDICT: GREEN (%s)" % label)
+    finally:
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+        tidy(CLAUDE_EXISTED or rec is not None or os.path.exists(RECORD))
+
+
+def uninstall():
+    if not os.path.exists(RECORD):
+        say("not installed by this script, nothing removed")
+        return
+    rec = load(RECORD)
+    unwire(rec)
+    kept = remove_shipped(DEST) if os.path.isdir(DEST) else []
+    os.remove(RECORD)
+    for k in kept:
+        print("kept (not installed by this script, or changed): " + os.path.join(DEST, k))
+    tidy(rec.get("claude_existed", True))
+    say("uninstalled")
+
+
+lock = os.open(HOME, os.O_RDONLY)
+fcntl.flock(lock, fcntl.LOCK_EX)  # one install/uninstall at a time per HOME: settings.json is shared
+if ARG in ("--desinstaller", "--uninstall"):
+    uninstall()
+elif ARG == "":
+    install()
+else:
+    die("unknown option %r (use no option, or --desinstaller)" % ARG)
 PY
-}}
-
-if [ "${{1:-}}" = "--desinstaller" ] || [ "${{1:-}}" = "--uninstall" ]; then
-  if [ ! -f "$RECORD" ]; then echo "integrity-$LAYER: not installed by this script, nothing removed"; exit 0; fi
-  merge remove
-  rm -rf "$DEST"
-  rmdir "$HOME/.claude/integrity" 2>/dev/null || true
-  echo "integrity-$LAYER: uninstalled"
-  exit 0
-fi
-
-if [ -e "$DEST" ] && [ ! -f "$RECORD" ] && [ -n "$(ls -A "$DEST")" ]; then
-  echo "install.sh: $DEST exists and was not installed by this script; refusing to overwrite it" >&2; exit 1
-fi
-FRESH=0; [ -f "$RECORD" ] || FRESH=1
-mkdir -p "$DEST"
-( cd "$SRC" && tar --exclude=.git --exclude=__pycache__ -cf - . ) | ( cd "$DEST" && tar -xf - )
-
-echo "integrity-$LAYER: running the layer tests from $DEST (before wiring anything)"
-LOG="$(mktemp)"
-set +e
-( cd "$DEST" && HARNESS_STATE_DIR="$(mktemp -d)" python3 -m unittest discover -s tests -p 'test_*.py' ) >"$LOG" 2>&1
-RC=$?
-set -e
-RAN="$(grep -E '^Ran [0-9]+ tests?( |$)' "$LOG" || true)"
-NRAN="$(echo "$RAN" | grep -oE '[0-9]+' | head -n 1 || true)"
-NSKIP="$(grep -oE 'skipped=[0-9]+' "$LOG" | tail -n 1 | grep -oE '[0-9]+' || true)"
-if [ "$RC" -ne 0 ] || [ -z "$NRAN" ] || [ "$NRAN" -le "${{NSKIP:-0}}" ]; then
-  tail -n 20 "$LOG" >&2
-  if [ "$FRESH" = 1 ]; then rm -rf "$DEST"; rmdir "$HOME/.claude/integrity" 2>/dev/null || true; fi
-  echo "VERDICT: RED (${{RAN:-no test ran}}; settings.json untouched; full log: $LOG)" >&2
-  exit 1
-fi
-rm -f "$LOG"
-merge add
-echo "VERDICT: GREEN ($RAN)"
 '''
 
 
@@ -447,17 +632,19 @@ def main(argv):
     sockets = add_sockets(out)
     import_check(out)
 
-    wiring = ("wires %d hook(s) into `~/.claude/settings.json` (timestamped backup, idempotent merge)"
-              % len(spec["hooks"])) if spec["hooks"] else "wires no hook (a command-line layer)"
+    if spec["hooks"]:
+        wiring = "wires %s into `~/.claude/settings.json` (timestamped backup, idempotent merge)" % ", ".join(
+            "`%s [%s] %s`" % (ev, m or "*", s) for ev, m, s in spec["hooks"])
+    else:
+        wiring = "wires no hook (a command-line layer)"
     docline = ("\nLayer documentation: [%s](%s)" % (spec["doc"], spec["doc"])) if spec["doc"] else ""
+    limits = "\n".join("- " + x for x in ["Requires `python3` (standard library only) and Claude Code hooks."]
+                       + spec.get("limits", []) + [IMPORT_LIMIT])
     with open(os.path.join(out, "README.md"), "w", encoding="utf-8") as f:
         f.write(README.format(slug=slug, title=spec["title"], what=spec["what"], docline=docline,
-                              wiring=wiring, sha=sha[:7]))
-    hooks_json = json.dumps([list(h) for h in spec["hooks"]])
-    if "'" in hooks_json:
-        die("hook spec must not contain a single quote")
+                              wiring=wiring, limits=limits, sha=sha[:7]))
     with open(os.path.join(out, "install.sh"), "w", encoding="utf-8") as f:
-        f.write(INSTALL.format(slug=slug, hooks_json=hooks_json))
+        f.write(INSTALL.replace("@SLUG@", slug).replace("@SPEC@", json.dumps([list(h) for h in spec["hooks"]])))
     os.chmod(os.path.join(out, "install.sh"), 0o755)
 
     files = sorted(os.path.relpath(p, out) for b, ds, fs in os.walk(out) if ".git" not in b.split(os.sep)
