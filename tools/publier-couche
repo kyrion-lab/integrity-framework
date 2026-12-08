@@ -400,7 +400,7 @@ set +e
 ( cd "$DEST" && HARNESS_STATE_DIR="$(mktemp -d)" python3 -m unittest discover -s tests -p 'test_*.py' ) >"$LOG" 2>&1
 RC=$?
 set -e
-RAN="$(grep -E '^Ran [0-9]+ tests' "$LOG" || true)"
+RAN="$(grep -E '^Ran [0-9]+ tests?( |$)' "$LOG" || true)"
 NRAN="$(echo "$RAN" | grep -oE '[0-9]+' | head -n 1 || true)"
 NSKIP="$(grep -oE 'skipped=[0-9]+' "$LOG" | tail -n 1 | grep -oE '[0-9]+' || true)"
 if [ "$RC" -ne 0 ] || [ -z "$NRAN" ] || [ "$NRAN" -le "${{NSKIP:-0}}" ]; then
