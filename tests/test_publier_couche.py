@@ -5,6 +5,7 @@ Layers are generated once (A = gate-home-prefix, B = gate-set-e-inert, J = judge
 Each test gets its own empty HOME. Zero network, the real ~/.claude is never touched.
 This very file serves as "the user's own content": it is not JSON, and it is not a shipped SKILL.md.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 GEN = ROOT / "tools" / "publier-couche"
 ME = Path(__file__).resolve()
-A, B, J = "gate-home-prefix", "gate-set-e-inert", "judge"
+A, B, J, Q = "gate-home-prefix", "gate-set-e-inert", "judge", "quarantine"  # Q: two groups on PreToolUse
 
 
 def mine(path):
@@ -32,7 +33,7 @@ class PublierCoucheInstall(unittest.TestCase):
     def setUpClass(cls):
         cls.gen = tempfile.TemporaryDirectory()
         cls.out = {}
-        for slug in (A, B, J):
+        for slug in (A, B, J, Q):
             d = Path(cls.gen.name) / slug
             r = subprocess.run([sys.executable, str(GEN), slug, str(d)], capture_output=True, text=True)
             assert r.returncode == 0, r.stderr
@@ -73,6 +74,29 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(A)
         self.uninstall(B)
         self.assertEqual(self.left(), [])
+
+    def test_two_groups_on_one_event_leave_no_empty_list(self):
+        self.install(Q)  # quarantine wires two PreToolUse groups (different matchers)
+        self.uninstall(Q)
+        self.assertEqual(self.left(), [])  # before the fix: .claude/settings.json {"hooks": {"PreToolUse": []}}
+
+    def test_two_groups_layer_leaves_the_other_layers_event(self):
+        self.install(A)  # A has a PreToolUse group too
+        self.install(Q)
+        self.uninstall(Q)
+        data = json.loads((self.claude / "settings.json").read_text())
+        cmds = [h["command"] for g in data["hooks"]["PreToolUse"] for h in g["hooks"]]
+        self.assertTrue(cmds and all(A in c for c in cmds), cmds)
+        self.uninstall(A)
+        self.assertEqual(self.left(), [])
+
+    def test_two_groups_layer_keeps_the_users_own_event(self):
+        self.claude.mkdir()
+        user = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]}}
+        (self.claude / "settings.json").write_text(json.dumps(user))
+        self.install(Q)
+        self.uninstall(Q)
+        self.assertEqual(json.loads((self.claude / "settings.json").read_text()), user)
 
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
