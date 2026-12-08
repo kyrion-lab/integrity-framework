@@ -213,6 +213,32 @@ class PublierCoucheInstall(unittest.TestCase):
         self.assertEqual(self.left(), [".claude", ".claude/settings.json.bak-manuel"])
         self.assertTrue(is_mine(keep))
 
+    def test_users_settings_back_as_they_were_with_no_backup_left(self):
+        self.claude.mkdir()
+        settings = self.claude / "settings.json"
+        user = {"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}
+        settings.write_text(json.dumps(user))
+        self.install(A)
+        self.install(B)
+        self.uninstall(A)
+        self.uninstall(B)
+        self.assertEqual(self.left(), [".claude", ".claude/settings.json"])
+        self.assertEqual(json.loads(settings.read_text()), user)
+
+    def test_backup_kept_when_the_user_changed_his_settings(self):
+        self.claude.mkdir()
+        settings = self.claude / "settings.json"
+        settings.write_text(json.dumps({"model": "x"}))
+        self.install(A)
+        data = json.loads(settings.read_text())
+        data["model"] = "y"  # his own change since install: the pre-install backup is the only copy of "x"
+        settings.write_text(json.dumps(data))
+        self.uninstall(A)
+        baks = [p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-" + A)]
+        self.assertEqual(len(baks), 1)
+        self.assertEqual(json.loads(baks[0].read_text()), {"model": "x"})
+        self.assertEqual(json.loads(settings.read_text()), {"model": "y"})
+
     def test_invalid_settings_refused_before_anything_moves(self):
         self.claude.mkdir()
         settings = self.claude / "settings.json"
