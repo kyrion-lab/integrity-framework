@@ -98,6 +98,14 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(Q)
         self.assertEqual(json.loads((self.claude / "settings.json").read_text()), user)
 
+    def test_two_groups_layer_keeps_the_users_empty_event(self):
+        self.claude.mkdir()
+        user = {"hooks": {"PreToolUse": []}}  # empty, but the user's: an event this install did not create stays
+        (self.claude / "settings.json").write_text(json.dumps(user))
+        self.install(Q)
+        self.uninstall(Q)
+        self.assertEqual(json.loads((self.claude / "settings.json").read_text()), user)
+
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
         keep = self.claude / "settings.json.bak-manuel"
