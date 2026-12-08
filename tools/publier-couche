@@ -218,8 +218,9 @@ sys.argv = [path]
 sys.path.insert(0, os.path.dirname(path))
 try:
     runpy.run_path(path, run_name="__import_check__")
-except SystemExit:
-    pass
+except SystemExit as e:
+    if e.code not in (None, 0):
+        print("EXIT %r while loading" % (e.code,)); sys.exit(3)
 except BaseException as e:
     print("RAISED %s: %s" % (type(e).__name__, e)); sys.exit(3)
 missing = sorted(n for n in tried & known if n not in sys.modules)
@@ -244,7 +245,7 @@ def import_check(out):
         for p in sorted(py_files(out)):
             r = subprocess.run([sys.executable, "-I", "-c", CHECK, out, p, ",".join(known)], cwd=out, env=env,
                                input="{}", capture_output=True, text=True, timeout=60)
-            if r.returncode in (3, 4):
+            if r.returncode in (3, 4) or r.returncode < 0:
                 bad.append("%s: %s" % (os.path.relpath(p, out), r.stdout.strip()[-300:]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -292,7 +293,7 @@ command -v python3 >/dev/null || {{ echo "install.sh: python3 is required" >&2; 
 
 merge() {{  # merge() add|remove : edits settings.json, keeps the record of what was added
   python3 -I - "$1" "$SETTINGS" "$RECORD" "$DEST" "$HOOKS_JSON" <<'PY'
-import json, os, shutil, sys, time
+import json, os, shlex, shutil, sys, time
 mode, settings, record, dest, spec = sys.argv[1:6]
 spec = json.loads(spec)
 
@@ -324,9 +325,11 @@ if mode == "add":
         print("backup: " + backup)
     hooks = data.setdefault("hooks", {{}})
     for event, matcher, script in spec:
-        cmd = "python3 %s/adapters/claude-code/hooks/%s" % (dest, script)
+        parts = script.split()
+        cmd = " ".join(["python3", shlex.quote("%s/adapters/claude-code/hooks/%s" % (dest, parts[0]))] + parts[1:])
         groups = hooks.setdefault(event, [])
-        if any(h.get("command") == cmd for g in groups for h in g.get("hooks", [])):
+        if any(h.get("command") == cmd for g in groups if g.get("matcher", "") == matcher
+               for h in g.get("hooks", [])):
             continue  # already wired: idempotent
         group = next((g for g in groups if g.get("matcher", "") == matcher), None)
         if group is None:
@@ -345,18 +348,23 @@ else:
     hooks = data.get("hooks", {{}})
     for event, matcher, cmd in rec["added"]:
         groups = hooks.get(event, [])
+        emptied = []
         for g in groups:
-            if g.get("matcher", "") == matcher:
-                g["hooks"] = [h for h in g.get("hooks", []) if h.get("command") != cmd]
-        hooks[event] = [g for g in groups if g.get("hooks")]
-        if not hooks[event]:
-            del hooks[event]
-        print("unwired: %s [%s] %s" % (event, matcher or "*", os.path.basename(cmd.split()[1])))
+            if g.get("matcher", "") == matcher and any(h.get("command") == cmd for h in g.get("hooks", [])):
+                g["hooks"] = [h for h in g["hooks"] if h.get("command") != cmd]
+                if not g["hooks"]:
+                    emptied.append(g)
+        if event in hooks:
+            hooks[event] = [g for g in groups if not any(g is e for e in emptied)]
+            if not hooks[event] and emptied:
+                del hooks[event]
+        print("unwired: %s [%s] %s" % (event, matcher or "*", os.path.basename(shlex.split(cmd)[1])))
     if "hooks" in data and not hooks:
         del data["hooks"]
     original = load(rec["backup"]) if rec.get("backup") and os.path.exists(rec["backup"]) else None
     if not rec["settings_existed"] and not data:
-        os.remove(settings)
+        if os.path.exists(settings):
+            os.remove(settings)
         print("settings.json removed (install had created it)")
     elif original is not None and original == data:
         shutil.copy2(rec["backup"], settings)  # same content: restore the exact original bytes
@@ -369,6 +377,7 @@ PY
 }}
 
 if [ "${{1:-}}" = "--desinstaller" ] || [ "${{1:-}}" = "--uninstall" ]; then
+  if [ ! -f "$RECORD" ]; then echo "integrity-$LAYER: not installed by this script, nothing removed"; exit 0; fi
   merge remove
   rm -rf "$DEST"
   rmdir "$HOME/.claude/integrity" 2>/dev/null || true
@@ -376,20 +385,29 @@ if [ "${{1:-}}" = "--desinstaller" ] || [ "${{1:-}}" = "--uninstall" ]; then
   exit 0
 fi
 
+if [ -e "$DEST" ] && [ ! -f "$RECORD" ] && [ -n "$(ls -A "$DEST")" ]; then
+  echo "install.sh: $DEST exists and was not installed by this script; refusing to overwrite it" >&2; exit 1
+fi
+FRESH=0; [ -f "$RECORD" ] || FRESH=1
 mkdir -p "$DEST"
 ( cd "$SRC" && tar --exclude=.git --exclude=__pycache__ -cf - . ) | ( cd "$DEST" && tar -xf - )
-merge add
 
-echo "integrity-$LAYER: running the layer tests from $DEST"
+echo "integrity-$LAYER: running the layer tests from $DEST (before wiring anything)"
 LOG="$(mktemp)"
-if ( cd "$DEST" && HARNESS_STATE_DIR="$(mktemp -d)" python3 -m unittest discover -s tests -p 'test_*.py' ) >"$LOG" 2>&1; then
-  echo "VERDICT: GREEN ($(grep -E '^Ran [0-9]+ tests' "$LOG"))"
-  rm -f "$LOG"
-else
+set +e
+( cd "$DEST" && HARNESS_STATE_DIR="$(mktemp -d)" python3 -m unittest discover -s tests -p 'test_*.py' ) >"$LOG" 2>&1
+RC=$?
+set -e
+RAN="$(grep -E '^Ran [0-9]+ tests' "$LOG" || true)"
+if [ "$RC" -ne 0 ] || [ -z "$RAN" ] || [ "$RAN" != "${{RAN#Ran 0 tests}}" ]; then
   tail -n 20 "$LOG" >&2
-  echo "VERDICT: RED (full log: $LOG)" >&2
+  if [ "$FRESH" = 1 ]; then rm -rf "$DEST"; rmdir "$HOME/.claude/integrity" 2>/dev/null || true; fi
+  echo "VERDICT: RED (${{RAN:-no test ran}}; settings.json untouched; full log: $LOG)" >&2
   exit 1
 fi
+rm -f "$LOG"
+merge add
+echo "VERDICT: GREEN ($RAN)"
 '''
 
 
