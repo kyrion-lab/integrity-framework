@@ -147,6 +147,33 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(Q)
         self.assertEqual(json.loads(settings.read_text()).get("hooks", {}).get("PreToolUse"), [])
 
+    def test_three_layers_event_the_user_emptied_then_a_third_layer_stays(self):
+        self.install(Q)
+        self.install(A)
+        settings = self.claude / "settings.json"
+        data = json.loads(settings.read_text())
+        data["hooks"]["PreToolUse"] = []
+        settings.write_text(json.dumps(data))
+        self.install(Q)
+        self.install(B)  # installed after: must not take A's old record as proof the event is a layer's
+        for slug in (Q, A, B):
+            self.uninstall(slug)
+        self.assertEqual(json.loads(settings.read_text()).get("hooks", {}).get("PreToolUse"), [])
+
+    def test_event_the_user_deleted_then_recreated_by_a_layer_goes(self):
+        self.claude.mkdir()
+        settings = self.claude / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": []}}))  # his, at origin
+        self.install(A)
+        self.install(B)
+        data = json.loads(settings.read_text())
+        del data["hooks"]["PreToolUse"]  # he takes the whole event out: no longer his
+        settings.write_text(json.dumps(data))
+        self.install(A)  # re-creates it
+        self.uninstall(A)
+        self.uninstall(B)
+        self.assertNotIn("PreToolUse", json.loads(settings.read_text()).get("hooks", {}))
+
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
         keep = self.claude / "settings.json.bak-manuel"
