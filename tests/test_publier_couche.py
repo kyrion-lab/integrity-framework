@@ -239,6 +239,32 @@ class PublierCoucheInstall(unittest.TestCase):
         self.assertEqual(json.loads(baks[0].read_text()), {"model": "x"})
         self.assertEqual(json.loads(settings.read_text()), {"model": "y"})
 
+    def test_virgin_home_backup_of_the_users_first_choice_kept(self):
+        self.install(A)  # creates settings.json
+        settings = self.claude / "settings.json"
+        data = json.loads(settings.read_text())
+        data["model"] = "x"
+        settings.write_text(json.dumps(data))
+        self.install(A)  # its backup holds "x"
+        data = json.loads(settings.read_text())
+        data["model"] = "y"
+        settings.write_text(json.dumps(data))
+        self.uninstall(A)
+        baks = [p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-")]
+        self.assertTrue(any(json.loads(p.read_text()).get("model") == "x" for p in baks), baks)
+
+    def test_backup_kept_when_the_user_took_out_his_empty_event(self):
+        self.claude.mkdir()
+        settings = self.claude / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"Stop": []}}))
+        self.install(A)
+        data = json.loads(settings.read_text())
+        del data["hooks"]["Stop"]
+        settings.write_text(json.dumps(data))
+        self.uninstall(A)
+        baks = [p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-")]
+        self.assertTrue(any("Stop" in json.loads(p.read_text()).get("hooks", {}) for p in baks), baks)
+
     def test_invalid_settings_refused_before_anything_moves(self):
         self.claude.mkdir()
         settings = self.claude / "settings.json"

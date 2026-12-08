@@ -434,7 +434,7 @@ def read_origin(claude_existed):
     existed = os.path.exists(SETTINGS)
     data = load(SETTINGS) if existed else {}
     return {"settings_existed": existed, "hooks_existed": "hooks" in data, "claude_existed": claude_existed,
-            "events": sorted(data.get("hooks", {}))}, True
+            "events": sorted(data.get("hooks", {})), "settings": data if existed else None}, True
 
 
 def place_skills(rec):
@@ -693,22 +693,6 @@ def install():
         tidy(claude_existed or rec is not None or os.path.exists(RECORD))
 
 
-def user_part(d):
-    """settings.json without the hooks of any integrity layer (empty groups and events left by them dropped)."""
-    d = json.loads(json.dumps(d))
-    hooks = d.get("hooks", {}) if isinstance(d.get("hooks"), dict) else {}
-    for ev in list(hooks):
-        for g in list(hooks[ev] or []):
-            g["hooks"] = [h for h in g.get("hooks", []) if BASE + "/" not in str(h.get("command", ""))]
-            if not g["hooks"]:
-                hooks[ev].remove(g)
-        if not hooks[ev]:
-            del hooks[ev]
-    if not hooks:
-        d.pop("hooks", None)
-    return d
-
-
 def uninstall():
     if not os.path.exists(RECORD):
         say("not installed by this script, nothing removed")
@@ -719,20 +703,11 @@ def uninstall():
     remove_skills(rec)
     kept = remove_shipped(DEST) if os.path.isdir(DEST) else []
     os.remove(RECORD)
-    # the backups this installer made (only those): gone when they hold nothing the user's settings.json lacks now
-    # (a file this install created, or the same content once the layers' hooks are set aside); else kept, said
-    now = user_part(load(SETTINGS)) if os.path.exists(SETTINGS) else {}
-    for b in sorted(set(rec.get("backups", []) + ([rec["backup"]] if rec.get("backup") else []))):
-        if os.path.dirname(b) == CLAUDE and os.path.basename(b).startswith("settings.json.bak-") \
-                and os.path.isfile(b):
-            try:
-                same = user_part(load(b)) == now
-            except ValueError:
-                same = False
-            if not origin["settings_existed"] or same:
-                os.remove(b)
-            else:
-                print("kept (your settings changed since this backup): " + b)
+    # the backups this installer made (only those, by name) wait in origin.json for the last uninstall
+    baks = set(rec.get("backups", []) + ([rec["backup"]] if rec.get("backup") else []))
+    if os.path.exists(ORIGIN):
+        origin["backups"] = sorted(set(origin.get("backups", [])) | baks)
+        write_json(ORIGIN, origin)
     for k in kept:
         print("kept (not installed by this script, or changed): " + os.path.join(DEST, k))
     last = not [n for n in os.listdir(BASE) if n.startswith(".") and n.endswith(".installed.json")]
@@ -740,6 +715,18 @@ def uninstall():
         if not origin["settings_existed"]:
             if os.path.exists(SETTINGS) and not load(SETTINGS):
                 os.remove(SETTINGS)
+        # settings.json exactly as before the first layer (or gone, as it was): the backups hold nothing more; else
+        # they all stay, named (an older origin.json without the copy keeps them too)
+        final = load(SETTINGS) if os.path.exists(SETTINGS) else None
+        known = "settings" in origin or not origin["settings_existed"]
+        same = known and final == (origin.get("settings") if origin["settings_existed"] else None)
+        for b in sorted(set(origin.get("backups", [])) | baks):
+            if os.path.dirname(b) == CLAUDE and os.path.basename(b).startswith("settings.json.bak-") \
+                    and os.path.isfile(b):
+                if same:
+                    os.remove(b)
+                else:
+                    print("kept (settings.json differs from before the first layer): " + b)
         if os.path.exists(ORIGIN):
             os.remove(ORIGIN)
     tidy(origin.get("claude_existed", True) if last else True)
