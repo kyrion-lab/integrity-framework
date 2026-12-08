@@ -517,6 +517,10 @@ def wire(rec, origin):
                     entry["new_group"], entry["group_had_hooks"] = True, o["group_had_hooks"]
                 if o["event"] == event and o["new_event"]:
                     entry["new_event"] = True
+        # re-wired after the user took it out: the state measured NOW replaces the old entry (an event he emptied
+        # himself is his, not one this install created)
+        rec["added"] = [a for a in rec["added"]
+                        if (a["event"], a["matcher"], a["command"]) != (event, matcher, cmd)]
         if group is None:
             group = {"matcher": matcher, "hooks": []}
             groups.append(group)

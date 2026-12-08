@@ -115,6 +115,16 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(Q)
         self.assertEqual(json.loads(settings.read_text()), {"hooks": {"PreToolUse": []}})
 
+    def test_event_the_user_emptied_then_reinstall_stays(self):
+        self.install(Q)
+        settings = self.claude / "settings.json"
+        data = json.loads(settings.read_text())
+        data["hooks"]["PreToolUse"] = []  # the user empties it, then the layer is updated (re-installed)
+        settings.write_text(json.dumps(data))
+        self.install(Q)
+        self.uninstall(Q)
+        self.assertEqual(json.loads(settings.read_text()), {"hooks": {"PreToolUse": []}})
+
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
         keep = self.claude / "settings.json.bak-manuel"
