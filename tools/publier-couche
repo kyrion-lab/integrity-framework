@@ -504,6 +504,7 @@ def wire(rec, origin):
         parts = script.split()
         cmd = " ".join(["python3", shlex.quote("%s/adapters/claude-code/hooks/%s" % (DEST, parts[0]))] + parts[1:])
         new_event = event not in hooks
+        user_emptied = event in hooks and not hooks[event]  # an empty event at install time is the user's
         groups = hooks.setdefault(event, [])
         if any(h.get("command") == cmd for g in groups if g.get("matcher", "") == matcher
                for h in g.get("hooks", [])):
@@ -515,7 +516,7 @@ def wire(rec, origin):
             for o in other["added"]:
                 if o["event"] == event and o["matcher"] == matcher and o["new_group"]:
                     entry["new_group"], entry["group_had_hooks"] = True, o["group_had_hooks"]
-                if o["event"] == event and o["new_event"]:
+                if o["event"] == event and o["new_event"] and not user_emptied:
                     entry["new_event"] = True
         # re-wired after the user took it out: the state measured NOW replaces the old entry (an event he emptied
         # himself is his, not one this install created)
