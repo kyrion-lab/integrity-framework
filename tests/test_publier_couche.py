@@ -239,6 +239,39 @@ class PublierCoucheInstall(unittest.TestCase):
         self.assertEqual(json.loads(baks[0].read_text()), {"model": "x"})
         self.assertEqual(json.loads(settings.read_text()), {"model": "y"})
 
+    def test_backup_kept_when_true_became_1(self):
+        self.claude.mkdir()
+        settings = self.claude / "settings.json"
+        settings.write_text(json.dumps({"v": True}))
+        self.install(A)
+        data = json.loads(settings.read_text())
+        data["v"] = 1  # equal to True for Python's ==, not the same setting
+        settings.write_text(json.dumps(data))
+        self.uninstall(A)
+        baks = [p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-")]
+        self.assertTrue(any(json.loads(p.read_text()).get("v") is True for p in baks), baks)
+        self.assertIs(json.loads(settings.read_text())["v"], 1)  # his 1 stays, never restored to true
+
+    def test_users_file_at_a_backup_path_is_never_removed(self):
+        self.claude.mkdir()
+        settings = self.claude / "settings.json"
+        settings.write_text(json.dumps({"model": "x"}))
+        self.install(A)
+        bak = next(p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-"))
+        bak.write_text('{"model": "x"}\n')  # the user keeps his own file at that path (same settings, his bytes)
+        self.uninstall(A)  # settings.json is back to {"model": "x"}: the installer's own backups would go
+        self.assertEqual(bak.read_text() if bak.exists() else None, '{"model": "x"}\n')
+
+    def test_non_json_file_at_the_backup_path_does_not_break_uninstall(self):
+        self.claude.mkdir()
+        (self.claude / "settings.json").write_text(json.dumps({"model": "x"}))
+        self.install(A)
+        bak = next(p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-"))
+        mine(bak)
+        self.uninstall(A)
+        self.assertTrue(is_mine(bak))
+        self.assertEqual(json.loads((self.claude / "settings.json").read_text()), {"model": "x"})
+
     def test_virgin_home_backup_of_the_users_first_choice_kept(self):
         self.install(A)  # creates settings.json
         settings = self.claude / "settings.json"

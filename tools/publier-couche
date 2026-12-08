@@ -497,6 +497,8 @@ def wire(rec, origin):
             backup, n = "%s.%d" % (stem, n), n + 1
         shutil.copy2(SETTINGS, backup)
         rec.setdefault("backups", []).append(backup)  # the ones this installer made, by name
+        with open(backup, "rb") as f:  # and by content: a file the user later put at that path is never removed
+            rec.setdefault("backup_sha", {})[backup] = hashlib.sha256(f.read()).hexdigest()
         if rec["backup"] is None:
             rec["backup"] = backup  # the pre-install state, kept across re-installs
         print("backup: " + backup)
@@ -575,12 +577,22 @@ def unwire(rec, origin):
             del hooks[ev]
     if "hooks" in data and not hooks and not rec.get("hooks_existed", False):
         del data["hooks"]
-    original = load(rec["backup"]) if rec.get("backup") and os.path.exists(rec["backup"]) else None
+    original, b = None, rec.get("backup")
+    if b and os.path.isfile(b):  # only the bytes this installer wrote there (a record without sha: as before)
+        with open(b, "rb") as f:
+            raw = f.read()
+        sha = hashlib.sha256(raw).hexdigest()
+        if rec.get("backup_sha", {}).get(b, sha) == sha:
+            try:
+                original = json.loads(raw)
+            except ValueError:
+                original = None
+    canon = lambda v: json.dumps(v, sort_keys=True)  # true and 1 differ here, not under ==
     if not rec["settings_existed"] and not data:
         if os.path.exists(SETTINGS):
             os.remove(SETTINGS)
         print("settings.json removed (install had created it)")
-    elif original is not None and original == data:
+    elif original is not None and canon(original) == canon(data):
         shutil.copyfile(rec["backup"], SETTINGS)  # same content: original bytes, current mode kept
         print("settings.json restored from " + rec["backup"])
     elif os.path.exists(SETTINGS) or data:
@@ -707,6 +719,7 @@ def uninstall():
     baks = set(rec.get("backups", []) + ([rec["backup"]] if rec.get("backup") else []))
     if os.path.exists(ORIGIN):
         origin["backups"] = sorted(set(origin.get("backups", [])) | baks)
+        origin["backup_sha"] = dict(origin.get("backup_sha", {}), **rec.get("backup_sha", {}))
         write_json(ORIGIN, origin)
     for k in kept:
         print("kept (not installed by this script, or changed): " + os.path.join(DEST, k))
@@ -719,14 +732,19 @@ def uninstall():
         # they all stay, named (an older origin.json without the copy keeps them too)
         final = load(SETTINGS) if os.path.exists(SETTINGS) else None
         known = "settings" in origin or not origin["settings_existed"]
-        same = known and final == (origin.get("settings") if origin["settings_existed"] else None)
+        canon = lambda v: json.dumps(v, sort_keys=True)  # true and 1 differ here, not under ==
+        same = known and canon(final) == canon(origin.get("settings") if origin["settings_existed"] else None)
+        shas = dict(origin.get("backup_sha", {}), **rec.get("backup_sha", {}))
         for b in sorted(set(origin.get("backups", [])) | baks):
             if os.path.dirname(b) == CLAUDE and os.path.basename(b).startswith("settings.json.bak-") \
                     and os.path.isfile(b):
-                if same:
+                with open(b, "rb") as f:
+                    ours = shas.get(b) == hashlib.sha256(f.read()).hexdigest()  # the bytes it wrote, unchanged
+                if same and ours:
                     os.remove(b)
                 else:
-                    print("kept (settings.json differs from before the first layer): " + b)
+                    print(("kept (settings.json differs from before the first layer): " if not same else
+                           "kept (not the backup this installer wrote, or changed since): ") + b)
         if os.path.exists(ORIGIN):
             os.remove(ORIGIN)
     tidy(origin.get("claude_existed", True) if last else True)
