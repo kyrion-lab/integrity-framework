@@ -2,7 +2,7 @@
 
 # Integrity Framework
 
-**by [kyrion.ca](https://kyrion.ca)**
+**by [Kyrion](https://kyrion.ca)**
 
 ### The integrity layer for coding agents: rules that run, not rules that are promised.
 
