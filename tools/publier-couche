@@ -587,9 +587,9 @@ def unwire(rec, origin):
     if "hooks" in data and not hooks and not rec.get("hooks_existed", False):
         del data["hooks"]
     original, b = None, rec.get("backup")
-    if b and os.path.isfile(b):  # only the bytes this installer wrote there (a record without sha: as before)
+    if b and os.path.isfile(b):  # only the bytes this installer wrote there (a record without sha: a file, never a link)
         e = empreinte(b)
-        if rec.get("backup_sha", {}).get(b, e) == e:
+        if e != "link" and rec.get("backup_sha", {}).get(b, e) == e:
             try:
                 original = load(b)
             except ValueError:

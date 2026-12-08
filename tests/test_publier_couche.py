@@ -285,6 +285,25 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(A)
         self.assertTrue(bak.is_symlink())
 
+    def test_users_link_at_the_backup_path_never_read_with_a_record_from_before_the_sha(self):
+        self.claude.mkdir()
+        (self.claude / "settings.json").write_text(json.dumps({"model": "x"}))
+        self.install(A)
+        record = self.claude / "integrity" / (".%s.installed.json" % A)
+        rec = json.loads(record.read_text())
+        del rec["backup_sha"]  # as an installer from before 7287854 wrote it
+        record.write_text(json.dumps(rec))
+        bak = next(p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-"))
+        his = self.claude / "his.json"
+        his.write_text('{"model":"x"}')  # his file: same settings, bytes neither json.dumps nor write_json make
+        bak.unlink()
+        bak.symlink_to(his)
+        r = self.sh(A, "--desinstaller")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("restored from", r.stdout)
+        self.assertTrue(bak.is_symlink())
+        self.assertNotEqual((self.claude / "settings.json").read_text(), his.read_text())
+
     def test_non_json_file_at_the_backup_path_does_not_break_uninstall(self):
         self.claude.mkdir()
         (self.claude / "settings.json").write_text(json.dumps({"model": "x"}))
