@@ -48,6 +48,7 @@ from _hook import mask_secrets  # noqa: E402
 MAX_BYTES = 400 * 1024
 SANDBOX = "read-only"
 VERDICT = re.compile(r"^\s*`?VERDICT=(OK|DEFAUTS\s+(\d+))`?\s*$")
+ITEM = re.compile(r"^\s*\d+[.)]\s")
 PROMPT = (
     "You judge the work of another agent. Look for its REAL defects: bugs, false or missing proof, "
     "false greens (a test or a bench that passes without proving anything), departures from the criterion. "
@@ -73,7 +74,10 @@ def verdict(text):
     m = VERDICT.match(lines[-1]) if lines else None
     if not m:
         return None, None
-    return ("OK", 0) if m.group(1) == "OK" else ("DEFAUTS", int(m.group(2)))
+    if m.group(1) == "OK":
+        # an OK under a numbered list of defects contradicts itself: no verdict, never a false green
+        return (None, None) if any(ITEM.match(l) for l in lines[:-1]) else ("OK", 0)
+    return "DEFAUTS", int(m.group(2))
 
 
 def resolve_commit(target, repo):
@@ -89,19 +93,29 @@ def resolve_commit(target, repo):
 def matter(target, repo, sha):
     """(description, text) of what is judged. Refuses an unreadable or empty target."""
     if os.path.isfile(target):
-        with open(target, errors="replace") as f:
-            return "the file " + os.path.realpath(target), f.read(MAX_BYTES + 1)
+        try:
+            with open(target, errors="replace") as f:
+                return "the file " + os.path.realpath(target), f.read(MAX_BYTES + 1)
+        except OSError as e:
+            refuse("cannot read %s: %s" % (target, e.strerror))
     git = ["git", "-C", repo]
     if ".." in target:
-        cmd, desc = git + ["log", "-p", "--stat", target], "the git range %s of %s" % (target, repo)
+        cmd = git + ["log", "-p", "--stat", "--diff-merges=first-parent", target]
+        desc = "the git range %s of %s" % (target, repo)
     elif sha:
         cmd, desc = git + ["show", "--stat", "--patch", "--diff-merges=first-parent", sha], "the commit %s of %s" % (sha, repo)
     else:
         refuse("neither a file, a commit nor a range A..B in %s: %s" % (repo, target))
-    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL)
-    if r.returncode != 0:
+    # read at most MAX_BYTES + 1 bytes: a huge range is refused without being held in memory
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    out = proc.stdout.read(MAX_BYTES + 1)
+    if len(out) > MAX_BYTES:
+        proc.kill()
+        proc.wait()
+        refuse("the matter is over %d KB: judge a shorter range" % (MAX_BYTES // 1024))
+    if proc.wait() != 0:
         refuse("git could not read %s in %s" % (target, repo))
-    return desc, r.stdout
+    return desc, out.decode("utf-8", "replace")
 
 
 def main():

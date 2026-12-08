@@ -30,14 +30,14 @@ open(os.path.join(d, "stdin.txt"), "w").write(sys.stdin.read())
 mode = os.environ.get("FAKE_MODE", "")
 if mode == "sleep":
     time.sleep(30)
-if mode == "fail":
-    print("boom", file=sys.stderr)
-    sys.exit(7)
 answer = os.environ.get("FAKE_ANSWER", "")
 if "--output-last-message" in argv:
     open(argv[argv.index("--output-last-message") + 1], "w").write(answer)
 else:
     sys.stdout.write(answer)
+if mode == "fail":  # the answer is written first: a VERDICT=OK from a failed codex must still not pass
+    print("boom", file=sys.stderr)
+    sys.exit(7)
 '''
 
 
@@ -105,9 +105,22 @@ class JudgeTest(unittest.TestCase):
         r = self.run_judge("HEAD", answer="VERDICT=OK\nbut actually one more thing\n")
         self.assertEqual(r.returncode, 3)
 
+    def test_ok_under_numbered_defects_is_unreadable(self):
+        r = self.run_judge("HEAD", answer="1. a real defect\nVERDICT=OK\n")
+        self.assertEqual(r.returncode, 3)
+
+    def test_unreadable_file_refused_rc_2(self):
+        locked = self.tmp / "locked.txt"
+        locked.write_text("secret work\n")
+        locked.chmod(0)
+        if os.access(locked, os.R_OK):
+            self.skipTest("running as root: a mode-0 file stays readable")
+        self.assertEqual(self.run_judge(str(locked), answer="VERDICT=OK\n").returncode, 2)
+
     def test_codex_failure_is_rc_3_even_with_verdict(self):
         r = self.run_judge("HEAD", answer="VERDICT=OK\n", mode="fail")
         self.assertEqual(r.returncode, 3)
+        self.assertEqual(self.journal()[-1]["verdict"], "OK")  # the verdict was there; codex's rc decides
 
     def test_timeout_gives_rc_124(self):
         r = self.run_judge("HEAD", answer="VERDICT=OK\n", mode="sleep", timeout=1)
