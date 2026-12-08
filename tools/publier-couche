@@ -446,6 +446,12 @@ def place_skills(rec):
         if not mine:
             rec.setdefault("skills", []).append({"name": name, "skills_dir_existed": os.path.isdir(SKILLS_DIR)})
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        if mine and os.path.isfile(target) and sha256(target) != mine[0]["sha256"]:
+            # changed since install: keep it, put the new one beside it
+            shutil.copyfile(os.path.join(DEST, rel), target + ".new")
+            mine[0]["new_sha256"] = sha256(target + ".new")
+            print("kept your changed skill: %s (new version beside it: %s.new)" % (target, target))
+            continue
         shutil.copyfile(os.path.join(DEST, rel), target)
         print("skill: " + target)
         for k in rec["skills"]:
@@ -461,6 +467,8 @@ def remove_skills(rec):
             print("skill removed: " + target)
         elif os.path.lexists(target):
             print("kept (changed since install): " + target)
+        if k.get("new_sha256") and os.path.isfile(target + ".new") and sha256(target + ".new") == k["new_sha256"]:
+            os.remove(target + ".new")
         for d in [os.path.dirname(target)] + ([] if k["skills_dir_existed"] else [SKILLS_DIR]):
             try:
                 os.rmdir(d)
@@ -487,6 +495,7 @@ def wire(rec, origin):
         while os.path.exists(backup):  # never overwrite a backup
             backup, n = "%s.%d" % (stem, n), n + 1
         shutil.copy2(SETTINGS, backup)
+        rec.setdefault("backups", []).append(backup)  # the ones this installer made, by name
         if rec["backup"] is None:
             rec["backup"] = backup  # the pre-install state, kept across re-installs
         print("backup: " + backup)
@@ -610,6 +619,12 @@ def install():
     rec = load(RECORD) if os.path.exists(RECORD) else None
     if os.path.isdir(DEST) and rec is None and os.listdir(DEST):
         die("%s exists and was not installed by this script; refusing to overwrite it" % DEST)
+    try:
+        origin, new_origin = read_origin(claude_existed)  # reads and validates settings.json before anything moves
+        if os.path.exists(SETTINGS):
+            load(SETTINGS)
+    except ValueError as e:
+        die("%s is not valid JSON (%s); repair it, nothing was installed" % (SETTINGS, e))
     os.makedirs(BASE, exist_ok=True)
     stage = tempfile.mkdtemp(prefix=".%s.new-" % LAYER, dir=BASE)
     try:
@@ -632,7 +647,6 @@ def install():
             os.rename(DEST, old)
         os.rename(stage, DEST)
         stage = None
-        origin, new_origin = read_origin(claude_existed)
         try:
             if new_origin:
                 write_json(ORIGIN, origin)
@@ -664,6 +678,11 @@ def uninstall():
     remove_skills(rec)
     kept = remove_shipped(DEST) if os.path.isdir(DEST) else []
     os.remove(RECORD)
+    if not origin["settings_existed"]:  # backups of a file this install created: only the ones it made
+        for b in set(rec.get("backups", []) + ([rec["backup"]] if rec.get("backup") else [])):
+            if os.path.dirname(b) == CLAUDE and os.path.basename(b).startswith("settings.json.bak-") \
+                    and os.path.isfile(b):
+                os.remove(b)
     for k in kept:
         print("kept (not installed by this script, or changed): " + os.path.join(DEST, k))
     last = not [n for n in os.listdir(BASE) if n.startswith(".") and n.endswith(".installed.json")]
@@ -671,9 +690,6 @@ def uninstall():
         if not origin["settings_existed"]:
             if os.path.exists(SETTINGS) and not load(SETTINGS):
                 os.remove(SETTINGS)
-            for n in os.listdir(CLAUDE):  # backups of a file this install created
-                if n.startswith("settings.json.bak-"):
-                    os.remove(os.path.join(CLAUDE, n))
         if os.path.exists(ORIGIN):
             os.remove(ORIGIN)
     tidy(origin.get("claude_existed", True) if last else True)

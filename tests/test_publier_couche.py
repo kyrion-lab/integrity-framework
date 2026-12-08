@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""install.sh / --desinstaller of the layers made by tools/publier-couche, in a throwaway HOME.
+
+Layers are generated once (A = gate-home-prefix, B = gate-set-e-inert, J = judge, the one with a SKILL.md).
+Each test gets its own empty HOME. Zero network, the real ~/.claude is never touched.
+This very file serves as "the user's own content": it is not JSON, and it is not a shipped SKILL.md.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+GEN = ROOT / "tools" / "publier-couche"
+ME = Path(__file__).resolve()
+A, B, J = "gate-home-prefix", "gate-set-e-inert", "judge"
+
+
+def mine(path):
+    shutil.copyfile(ME, path)
+
+
+def is_mine(path):
+    return Path(path).read_bytes() == ME.read_bytes()
+
+
+class PublierCoucheInstall(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.gen = tempfile.TemporaryDirectory()
+        cls.out = {}
+        for slug in (A, B, J):
+            d = Path(cls.gen.name) / slug
+            r = subprocess.run([sys.executable, str(GEN), slug, str(d)], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            cls.out[slug] = d
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.gen.cleanup()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.claude = self.home / ".claude"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def sh(self, slug, *args):
+        env = dict(os.environ, HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+        return subprocess.run(["bash", str(self.out[slug] / "install.sh"), *args], capture_output=True, text=True,
+                              env=env, stdin=subprocess.DEVNULL, timeout=600)
+
+    def install(self, slug):
+        r = self.sh(slug)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def uninstall(self, slug):
+        r = self.sh(slug, "--desinstaller")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def left(self):
+        return sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*"))
+
+    def test_two_layers_installed_then_uninstalled_leave_no_claude(self):
+        self.install(A)
+        self.install(B)
+        self.install(A)  # a reinstall in between changes nothing at the end
+        self.uninstall(A)
+        self.uninstall(B)
+        self.assertEqual(self.left(), [])
+
+    def test_last_uninstall_removes_only_backups_the_installer_made(self):
+        self.claude.mkdir()
+        keep = self.claude / "settings.json.bak-manuel"
+        mine(keep)
+        self.install(A)
+        self.install(B)  # B backs up the settings.json that A created: an installer backup
+        self.assertTrue(any(p.name.startswith("settings.json.bak-" + B) for p in self.claude.iterdir()))
+        self.uninstall(A)
+        self.uninstall(B)
+        self.assertEqual(self.left(), [".claude", ".claude/settings.json.bak-manuel"])
+        self.assertTrue(is_mine(keep))
+
+    def test_invalid_settings_refused_before_anything_moves(self):
+        self.claude.mkdir()
+        settings = self.claude / "settings.json"
+        mine(settings)  # a Python file: not valid JSON
+        r = self.sh(A)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not valid JSON", r.stderr)
+        self.assertEqual(self.left(), [".claude", ".claude/settings.json"])
+        self.assertTrue(is_mine(settings))
+        shutil.copyfile(ROOT / "adapters" / "claude-code" / "settings.example.json", settings)  # repaired
+        self.install(A)
+        self.assertTrue((self.claude / "integrity" / A / "MANIFEST").is_file())
+        self.uninstall(A)
+        self.assertEqual([n for n in self.left() if ".bak-" not in n], [".claude", ".claude/settings.json"])
+
+    def test_reinstall_keeps_a_changed_skill_and_puts_the_new_one_beside_it(self):
+        skill = self.claude / "skills" / "integrity-judge" / "SKILL.md"
+        new = Path(str(skill) + ".new")
+        self.install(J)
+        shipped = skill.read_bytes()
+        mine(skill)
+        r = self.sh(J)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(is_mine(skill))
+        self.assertEqual(new.read_bytes(), shipped)
+        self.assertIn("SKILL.md.new", r.stdout)
+        self.uninstall(J)
+        self.assertTrue(is_mine(skill))
+        self.assertFalse(new.exists())
+
+    def test_reinstall_replaces_an_unchanged_skill(self):
+        skill = self.claude / "skills" / "integrity-judge" / "SKILL.md"
+        self.install(J)
+        self.install(J)
+        self.assertTrue(skill.is_file())
+        self.assertFalse(Path(str(skill) + ".new").exists())
+        self.uninstall(J)
+        self.assertEqual(self.left(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

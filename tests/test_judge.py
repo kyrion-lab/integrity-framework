@@ -183,10 +183,27 @@ class JudgeTest(unittest.TestCase):
                              capture_output=True, text=True).stdout.strip()
         self.assertEqual(self.journal()[-1]["commit"], sha)
 
-    def test_range_matter_holds_both_commits(self):
-        r = self.run_judge("HEAD~1..HEAD", answer="VERDICT=OK\n")
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_range_matter_holds_two_commits_and_the_merge_diff(self):
+        base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "side")
+        (self.repo / "b.py").write_text("print('side-only')\n")
+        self.git("add", "b.py")
+        self.git("commit", "-qm", "side commit")
+        self.git("checkout", "-q", "-")
+        self.git("merge", "--no-ff", "--no-commit", "side")
+        (self.repo / "c.py").write_text("print('merge-only')\n")
+        self.git("add", "c.py")
+        self.git("commit", "-qm", "the merge")
+        self.assertEqual(self.git("rev-list", "--count", base + "..HEAD"), "2")  # the side commit and the merge
+        r = self.run_judge(base + "..HEAD", answer="VERDICT=OK\n")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("second", (self.tmp / "stdin.txt").read_text())
+        matter = (self.tmp / "stdin.txt").read_text()
+        for needle in ("side commit", "the merge", "side-only", "merge-only"):
+            self.assertIn(needle, matter)
         self.assertIsNone(self.journal()[-1]["commit"])
 
 
