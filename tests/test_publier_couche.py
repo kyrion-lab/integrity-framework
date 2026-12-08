@@ -262,6 +262,18 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(A)  # settings.json is back to {"model": "x"}: the installer's own backups would go
         self.assertEqual(bak.read_text() if bak.exists() else None, '{"model": "x"}\n')
 
+    def test_users_file_with_the_backups_very_bytes_is_never_removed(self):
+        self.claude.mkdir()
+        (self.claude / "settings.json").write_text(json.dumps({"model": "x"}))
+        self.install(A)
+        bak = next(p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-"))
+        raw = bak.read_bytes()
+        bak.unlink()
+        bak.write_bytes(raw)  # his own file now, same bytes
+        bak.chmod(0o600)
+        self.uninstall(A)
+        self.assertTrue(bak.exists() and bak.read_bytes() == raw)
+
     def test_non_json_file_at_the_backup_path_does_not_break_uninstall(self):
         self.claude.mkdir()
         (self.claude / "settings.json").write_text(json.dumps({"model": "x"}))

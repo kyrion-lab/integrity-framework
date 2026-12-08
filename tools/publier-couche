@@ -364,6 +364,14 @@ def die(msg):
     sys.exit(1)
 
 
+def empreinte(p):
+    """The file this installer wrote, not only its bytes: same bytes put back by the user (other inode, date or
+    mode) is his file, never read as ours nor removed."""
+    st = os.stat(p)
+    with open(p, "rb") as f:
+        return "%s:%d:%d:%o" % (hashlib.sha256(f.read()).hexdigest(), st.st_ino, st.st_mtime_ns, st.st_mode)
+
+
 def load(p):
     with open(p, encoding="utf-8") as f:
         return json.load(f)
@@ -497,8 +505,7 @@ def wire(rec, origin):
             backup, n = "%s.%d" % (stem, n), n + 1
         shutil.copy2(SETTINGS, backup)
         rec.setdefault("backups", []).append(backup)  # the ones this installer made, by name
-        with open(backup, "rb") as f:  # and by content: a file the user later put at that path is never removed
-            rec.setdefault("backup_sha", {})[backup] = hashlib.sha256(f.read()).hexdigest()
+        rec.setdefault("backup_sha", {})[backup] = empreinte(backup)  # a file the user later put there: never removed
         if rec["backup"] is None:
             rec["backup"] = backup  # the pre-install state, kept across re-installs
         print("backup: " + backup)
@@ -579,12 +586,10 @@ def unwire(rec, origin):
         del data["hooks"]
     original, b = None, rec.get("backup")
     if b and os.path.isfile(b):  # only the bytes this installer wrote there (a record without sha: as before)
-        with open(b, "rb") as f:
-            raw = f.read()
-        sha = hashlib.sha256(raw).hexdigest()
-        if rec.get("backup_sha", {}).get(b, sha) == sha:
+        e = empreinte(b)
+        if rec.get("backup_sha", {}).get(b, e) == e:
             try:
-                original = json.loads(raw)
+                original = load(b)
             except ValueError:
                 original = None
     canon = lambda v: json.dumps(v, sort_keys=True)  # true and 1 differ here, not under ==
@@ -738,8 +743,7 @@ def uninstall():
         for b in sorted(set(origin.get("backups", [])) | baks):
             if os.path.dirname(b) == CLAUDE and os.path.basename(b).startswith("settings.json.bak-") \
                     and os.path.isfile(b):
-                with open(b, "rb") as f:
-                    ours = shas.get(b) == hashlib.sha256(f.read()).hexdigest()  # the bytes it wrote, unchanged
+                ours = shas.get(b) == empreinte(b)  # the very file it wrote, unchanged
                 if same and ours:
                     os.remove(b)
                 else:
