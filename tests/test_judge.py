@@ -117,6 +117,18 @@ class JudgeTest(unittest.TestCase):
             self.skipTest("running as root: a mode-0 file stays readable")
         self.assertEqual(self.run_judge(str(locked), answer="VERDICT=OK\n").returncode, 2)
 
+    def test_unbalanced_backtick_verdict_is_unreadable(self):
+        self.assertEqual(self.run_judge("HEAD", answer="`VERDICT=OK\n").returncode, 3)
+
+    def test_option_shaped_target_refused_rc_2(self):
+        env = {"PATH": str(self.bin), "HOME": str(self.tmp), "FAKE_DIR": str(self.tmp),
+               "INTEGRITY_JUDGE_DIR": str(self.jdir)}
+        r = subprocess.run([sys.executable, str(JUDGE), "--repo", str(self.repo), "--", "--grep=.."],
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("never starts with", r.stderr)
+        self.assertFalse((self.tmp / "argv.json").exists(), "codex must not be launched")
+
     def test_codex_failure_is_rc_3_even_with_verdict(self):
         r = self.run_judge("HEAD", answer="VERDICT=OK\n", mode="fail")
         self.assertEqual(r.returncode, 3)

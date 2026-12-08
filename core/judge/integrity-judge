@@ -19,7 +19,7 @@ Exit codes:
   3    no verdict: codex failed, or its answer has no VERDICT last line (unreadable)
   124  codex ran past the timeout
 
-Each run appends one JSON line to $INTEGRITY_JUDGE_DIR/jobs.jsonl
+Each run that launches codex appends one JSON line to $INTEGRITY_JUDGE_DIR/jobs.jsonl
 (default ~/.claude/integrity/judge/jobs.jsonl): ts, target, commit, criterion,
 rc, verdict, defects, seconds, sandbox, answer. Strings are secret-masked.
 
@@ -47,7 +47,7 @@ from _hook import mask_secrets  # noqa: E402
 
 MAX_BYTES = 400 * 1024
 SANDBOX = "read-only"
-VERDICT = re.compile(r"^\s*`?VERDICT=(OK|DEFAUTS\s+(\d+))`?\s*$")
+VERDICT = re.compile(r"^\s*(`?)VERDICT=(OK|DEFAUTS\s+(\d+))\1\s*$")
 ITEM = re.compile(r"^\s*\d+[.)]\s")
 PROMPT = (
     "You judge the work of another agent. Look for its REAL defects: bugs, false or missing proof, "
@@ -74,10 +74,10 @@ def verdict(text):
     m = VERDICT.match(lines[-1]) if lines else None
     if not m:
         return None, None
-    if m.group(1) == "OK":
+    if m.group(2) == "OK":
         # an OK under a numbered list of defects contradicts itself: no verdict, never a false green
         return (None, None) if any(ITEM.match(l) for l in lines[:-1]) else ("OK", 0)
-    return "DEFAUTS", int(m.group(2))
+    return "DEFAUTS", int(m.group(3))
 
 
 def resolve_commit(target, repo):
@@ -87,7 +87,7 @@ def resolve_commit(target, repo):
     r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", target + "^{commit}"],
                        capture_output=True, text=True, stdin=subprocess.DEVNULL)
     sha = r.stdout.strip()
-    return sha if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+    return sha if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) else None
 
 
 def matter(target, repo, sha):
@@ -130,6 +130,8 @@ def main():
         print(INSTALL, file=sys.stderr)
         sys.exit(2)
     repo = os.path.realpath(a.repo)
+    if a.target.startswith("-"):
+        refuse("a target never starts with '-' (it would reach git as an option): " + a.target)
     sha = resolve_commit(a.target, repo)
     desc, text = matter(a.target, repo, sha)
     if not text.strip():
