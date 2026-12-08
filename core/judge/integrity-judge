@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""integrity-judge -- an agent has its work judged by Codex before it says "done".
+
+WHY: an agent grading its own work finds what it already believes. A second model,
+from another vendor, reading the commit cold in a read-only sandbox, finds the
+defects the author walked past: bugs, false greens, missing proof.
+
+  integrity-judge <file | commit | A..B> [--critere "..."] [--repo DIR]
+
+The matter (a file whole, a commit as `git show`, a range as `git log -p`) goes to
+`codex exec --sandbox read-only --ephemeral` on stdin, capped at MAX_BYTES. The fixed
+prompt asks for the REAL defects as a numbered list and a last line `VERDICT=OK` or
+`VERDICT=DEFAUTS <n>`. The answer goes to stdout.
+
+Exit codes:
+  0    VERDICT=OK
+  1    VERDICT=DEFAUTS n
+  2    refused before launch: codex not on PATH, matter empty, unreadable or too big
+  3    no verdict: codex failed, or its answer has no VERDICT last line (unreadable)
+  124  codex ran past the timeout
+
+Each run that launches codex appends one JSON line to $INTEGRITY_JUDGE_DIR/jobs.jsonl
+(default ~/.claude/integrity/judge/jobs.jsonl): ts, target, commit, criterion,
+rc, verdict, defects, seconds, sandbox, answer. Strings are secret-masked.
+
+Environment:
+  INTEGRITY_JUDGE_DIR      journal directory
+  INTEGRITY_JUDGE_TIMEOUT  seconds before codex is killed (default 900)
+
+No API key is read: codex uses the account the user connected with `codex login`.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, os.pardir, "common"))
+from _hook import mask_secrets  # noqa: E402
+
+MAX_BYTES = 400 * 1024
+SANDBOX = "read-only"
+VERDICT = re.compile(r"^\s*(`?)VERDICT=(OK|DEFAUTS\s+(\d+))\1\s*$")
+ITEM = re.compile(r"^\s*\d+[.)]\s")
+PROMPT = (
+    "You judge the work of another agent. Look for its REAL defects: bugs, false or missing proof, "
+    "false greens (a test or a bench that passes without proving anything), departures from the criterion. "
+    "Ignore style and taste. Check the repository when useful (read-only). Return a numbered list, one defect "
+    "per item, with file:line and why it is wrong; no list if there is no defect. The last line of your answer "
+    "is exactly `VERDICT=OK` or `VERDICT=DEFAUTS <n>`, n being the number of items.\n"
+    "Target: %s\nCriterion: %s\nThe matter to judge is in the <stdin> block.")
+INSTALL = (
+    "integrity-judge: codex is not on PATH.\n"
+    "  install:  npm install -g @openai/codex   (or: brew install codex)\n"
+    "  connect:  codex login   (your own ChatGPT or OpenAI account)\n"
+    "  check:    codex --version")
+
+
+def refuse(msg):
+    print("integrity-judge: " + msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def verdict(text):
+    """(verdict, defects) from the last non-empty line; (None, None) when it is not a verdict line."""
+    lines = [l for l in (text or "").splitlines() if l.strip()]
+    m = VERDICT.match(lines[-1]) if lines else None
+    if not m:
+        return None, None
+    if m.group(2) == "OK":
+        # an OK under a numbered list of defects contradicts itself: no verdict, never a false green
+        return (None, None) if any(ITEM.match(l) for l in lines[:-1]) else ("OK", 0)
+    return "DEFAUTS", int(m.group(3))
+
+
+def resolve_commit(target, repo):
+    """The full sha when the target is one commit (not a file, not a range), else None."""
+    if os.path.exists(target) or ".." in target:
+        return None
+    r = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", target + "^{commit}"],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    sha = r.stdout.strip()
+    return sha if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) else None
+
+
+def matter(target, repo, sha):
+    """(description, text) of what is judged. Refuses an unreadable or empty target."""
+    if os.path.isfile(target):
+        try:
+            with open(target, errors="replace") as f:
+                return "the file " + os.path.realpath(target), f.read(MAX_BYTES + 1)
+        except OSError as e:
+            refuse("cannot read %s: %s" % (target, e.strerror))
+    git = ["git", "-C", repo]
+    if ".." in target:
+        cmd = git + ["log", "-p", "--stat", "--diff-merges=first-parent", target]
+        desc = "the git range %s of %s" % (target, repo)
+    elif sha:
+        cmd, desc = git + ["show", "--stat", "--patch", "--diff-merges=first-parent", sha], "the commit %s of %s" % (sha, repo)
+    else:
+        refuse("neither a file, a commit nor a range A..B in %s: %s" % (repo, target))
+    # read at most MAX_BYTES + 1 bytes: a huge range is refused without being held in memory
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    out = proc.stdout.read(MAX_BYTES + 1)
+    if len(out) > MAX_BYTES:
+        proc.kill()
+        proc.wait()
+        refuse("the matter is over %d KB: judge a shorter range" % (MAX_BYTES // 1024))
+    if proc.wait() != 0:
+        refuse("git could not read %s in %s" % (target, repo))
+    return desc, out.decode("utf-8", "replace")
+
+
+def main():
+    p = argparse.ArgumentParser(prog="integrity-judge", description="Have Codex judge a file, a commit or a range.")
+    p.add_argument("target", help="a file, a commit, or a git range A..B")
+    p.add_argument("--critere", default="", help="what the work had to do")
+    p.add_argument("--repo", default=os.getcwd(), help="git repository of a commit or a range (default: cwd)")
+    a = p.parse_args()
+
+    codex = shutil.which("codex")
+    if not codex:
+        print(INSTALL, file=sys.stderr)
+        sys.exit(2)
+    repo = os.path.realpath(a.repo)
+    if a.target.startswith("-"):
+        refuse("a target never starts with '-' (it would reach git as an option): " + a.target)
+    sha = resolve_commit(a.target, repo)
+    desc, text = matter(a.target, repo, sha)
+    if not text.strip():
+        refuse("the matter is empty: " + a.target)
+    if len(text.encode("utf-8", "replace")) > MAX_BYTES:
+        refuse("the matter is over %d KB: judge a shorter range" % (MAX_BYTES // 1024))
+    criterion = a.critere.strip() or "none given: judge on correctness"
+    cd = os.path.dirname(os.path.realpath(a.target)) if os.path.isfile(a.target) else repo
+    timeout = float(os.environ.get("INTEGRITY_JUDGE_TIMEOUT") or 900)
+
+    jdir = os.environ.get("INTEGRITY_JUDGE_DIR") or os.path.expanduser("~/.claude/integrity/judge")
+    os.makedirs(os.path.join(jdir, "answers"), exist_ok=True)
+    ident = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+    answer_path = os.path.join(jdir, "answers", ident + ".md")
+    cmd = [codex, "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", SANDBOX,
+           "--color", "never", "--output-last-message", answer_path, "--cd", cd,
+           "--", PROMPT % (desc, criterion)]
+    start = time.time()
+    with tempfile.TemporaryFile("w+") as log:
+        try:
+            r = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=log, text=True, timeout=timeout)
+            codex_rc, out = r.returncode, r.stdout or ""
+        except subprocess.TimeoutExpired as e:
+            codex_rc, out = None, (e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else e.stdout) or ""
+        log.seek(0)
+        progress = log.read()
+    try:
+        with open(answer_path, errors="replace") as f:
+            final = f.read()
+    except OSError:
+        final = ""
+    if not final.strip():
+        final = out
+        with open(answer_path, "w") as f:
+            f.write(final)
+
+    v, n = verdict(final)
+    if codex_rc is None:
+        rc = 124
+    elif codex_rc != 0 or v is None:
+        rc = 3
+    else:
+        rc = 0 if v == "OK" else 1
+    line = {
+        "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "id": ident,
+        "target": mask_secrets(a.target, 300),
+        "commit": sha,
+        "criterion": mask_secrets(" ".join(a.critere.split()), 2000),
+        "rc": rc,
+        "codex_rc": codex_rc,
+        "verdict": v,
+        "defects": n,
+        "seconds": round(time.time() - start, 1),
+        "sandbox": SANDBOX,
+        "answer": answer_path,
+    }
+    with open(os.path.join(jdir, "jobs.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    sys.stdout.write(final if final.endswith("\n") or not final else final + "\n")
+    if rc == 124:
+        print("integrity-judge: codex ran past %g s and was stopped" % timeout, file=sys.stderr)
+    elif rc == 3:
+        tail = "\n".join(progress.splitlines()[-15:])
+        print("integrity-judge: no verdict (codex rc %s, no VERDICT last line)\n%s"
+              % (codex_rc, mask_secrets(tail, 4000)), file=sys.stderr)
+    sys.exit(rc)
+
+
+if __name__ == "__main__":
+    main()
