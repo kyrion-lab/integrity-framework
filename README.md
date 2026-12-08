@@ -2,18 +2,18 @@
 
 # Integrity Framework
 
-**by [Laeka](https://laeka.ai)**
+**by [kyrion.ca](https://kyrion.ca)**
 
 ### The integrity layer for coding agents: rules that run, not rules that are promised.
 
 *Standard library only. No install step, no dependency to audit.*
 
-[![CI](https://github.com/laeka-ai/integrity-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/laeka-ai/integrity-framework/actions/workflows/ci.yml)
+[![CI](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-635%20passing-brightgreen.svg)](tests/)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-informational.svg)](#why-there-is-no-install-step)
 
-[laeka.ai](https://laeka.ai) · [Quickstart](docs/quickstart.md) · [Install on Claude Code](docs/install-claude-code.md) ·
+[kyrion.ca](https://kyrion.ca) · [Quickstart](docs/quickstart.md) · [Install on Claude Code](docs/install-claude-code.md) ·
 [Install on Pi](docs/install-pi.md) · [Architecture](ARCHITECTURE.md) · [The gates](docs/gates/) · [Contributing](CONTRIBUTING.md)
 
 </div>
@@ -294,7 +294,7 @@ kind.
 ## Start here
 
 ```bash
-git clone https://github.com/laeka-ai/integrity-framework.git
+git clone https://github.com/kyrion-lab/integrity-framework.git
 cd integrity-framework
 python3 -m pytest tests/ -q         # 635 tests, no outbound network, no install
 ```
@@ -338,4 +338,4 @@ the mechanism working.
 
 ## License
 
-Integrity Framework is a laeka.ai product, released under Apache-2.0. See [LICENSE](LICENSE).
+Integrity Framework is a kyrion.ca product, released under Apache-2.0. See [LICENSE](LICENSE).

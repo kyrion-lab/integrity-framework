@@ -22,7 +22,7 @@ Nothing in this repository is armed by cloning it. A checkout is inert.
 
 ```sh
 mkdir -p /tmp/integrity-framework-quickstart && cd /tmp/integrity-framework-quickstart
-git clone https://github.com/laeka-ai/integrity-framework.git
+git clone https://github.com/kyrion-lab/integrity-framework.git
 python3 -V
 ```
 
