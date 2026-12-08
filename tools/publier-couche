@@ -115,7 +115,22 @@ LAYERS = {
         "hooks": [],
         "tests": ["tests/test_watch.py"],
     },
+    "judge": {
+        "title": "Judge",
+        "what": "Before the agent says \"done\", a second model (Codex, read-only) judges the commit or range "
+                "that holds the work.",
+        "doc": None,
+        "files": ["core/judge", "core/common/_hook.py"],  # the tool has no .py suffix: its _hook import is named here
+        "hooks": [],
+        "skills": [("integrity-judge", "core/judge/SKILL.md")],
+        "tests": ["tests/test_judge.py"],
+    },
 }
+
+LAYERS["judge"]["limits"] = [
+    "Needs the `codex` CLI on PATH (`npm install -g @openai/codex`, then `codex login`); without it the tool "
+    "refuses (rc 2) and never answers VERDICT=OK. The tool is installed at "
+    "`~/.claude/integrity/judge/core/judge/integrity-judge`; put it on PATH to call it by name."]
 
 LAYERS["skill-guard"]["limits"] = [
     "SkillSpector (https://github.com/NVIDIA/SkillSpector) is not bundled: install it "
@@ -328,14 +343,16 @@ import fcntl, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, t
 SRC, ARG = sys.argv[1], sys.argv[2]
 LAYER = "@SLUG@"
 SPEC = @SPEC@
+SKILLS = @SKILLS@
 HOME = os.path.expanduser("~")
 CLAUDE = os.path.join(HOME, ".claude")
 BASE = os.path.join(CLAUDE, "integrity")
 DEST = os.path.join(BASE, LAYER)
 SETTINGS = os.path.join(CLAUDE, "settings.json")
 RECORD = os.path.join(BASE, "." + LAYER + ".installed.json")
+ORIGIN = os.path.join(BASE, ".origin.json")  # state of ~/.claude before the first layer; the layers share it
+SKILLS_DIR = os.path.join(CLAUDE, "skills")
 UMASK = os.umask(0o022); os.umask(UMASK)
-CLAUDE_EXISTED = os.path.isdir(CLAUDE)
 
 
 def say(msg):
@@ -409,12 +426,61 @@ def run_tests(d):
     return r.returncode == 0 and n > k, label, out
 
 
-def wire(rec):
+def read_origin(claude_existed):
+    """The origin file of the first layer installed (taken under the lock); a layer installed before this
+    file existed, with others already there, starts it from what it sees now."""
+    if os.path.exists(ORIGIN):
+        return load(ORIGIN), False
+    existed = os.path.exists(SETTINGS)
+    data = load(SETTINGS) if existed else {}
+    return {"settings_existed": existed, "hooks_existed": "hooks" in data, "claude_existed": claude_existed}, True
+
+
+def place_skills(rec):
+    for name, rel in SKILLS:
+        target = os.path.join(SKILLS_DIR, name, "SKILL.md")
+        mine = [k for k in rec.get("skills", []) if k["name"] == name]
+        if os.path.lexists(os.path.dirname(target)) and not mine:
+            print("kept your skill, not replaced: " + os.path.dirname(target))
+            continue
+        if not mine:
+            rec.setdefault("skills", []).append({"name": name, "skills_dir_existed": os.path.isdir(SKILLS_DIR)})
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(os.path.join(DEST, rel), target)
+        print("skill: " + target)
+        for k in rec["skills"]:
+            if k["name"] == name:
+                k["sha256"] = sha256(target)
+
+
+def remove_skills(rec):
+    for k in rec.get("skills", []):
+        target = os.path.join(SKILLS_DIR, k["name"], "SKILL.md")
+        if os.path.isfile(target) and sha256(target) == k["sha256"]:
+            os.remove(target)
+            print("skill removed: " + target)
+        elif os.path.lexists(target):
+            print("kept (changed since install): " + target)
+        for d in [os.path.dirname(target)] + ([] if k["skills_dir_existed"] else [SKILLS_DIR]):
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+
+
+def others():
+    """The install records of the other layers."""
+    mine = os.path.basename(RECORD)
+    return [load(os.path.join(BASE, n)) for n in sorted(os.listdir(BASE))
+            if n.startswith(".") and n.endswith(".installed.json") and n != mine]
+
+
+def wire(rec, origin):
     existed = os.path.exists(SETTINGS)
     data = load(SETTINGS) if existed else {}
     if rec is None:
-        rec = {"layer": LAYER, "settings_existed": existed, "backup": None, "added": [],
-               "hooks_existed": "hooks" in data, "claude_existed": CLAUDE_EXISTED}
+        rec = {"layer": LAYER, "settings_existed": origin["settings_existed"], "backup": None, "added": [],
+               "hooks_existed": origin["hooks_existed"], "claude_existed": origin["claude_existed"]}
     if existed:
         stem = "%s.bak-%s-%s" % (SETTINGS, LAYER, time.strftime("%Y%m%d-%H%M%S"))
         backup, n = stem, 1
@@ -436,17 +502,25 @@ def wire(rec):
         group = next((g for g in groups if g.get("matcher", "") == matcher), None)
         entry = {"event": event, "matcher": matcher, "command": cmd, "new_event": new_event,
                  "new_group": group is None, "group_had_hooks": group is not None and "hooks" in group}
+        for other in others():  # a group or event another layer created is created, for the origin, too
+            for o in other["added"]:
+                if o["event"] == event and o["matcher"] == matcher and o["new_group"]:
+                    entry["new_group"], entry["group_had_hooks"] = True, o["group_had_hooks"]
+                if o["event"] == event and o["new_event"]:
+                    entry["new_event"] = True
         if group is None:
             group = {"matcher": matcher, "hooks": []}
             groups.append(group)
         group.setdefault("hooks", []).append({"type": "command", "command": cmd})
         rec["added"].append(entry)
         print("wired: %s [%s] %s" % (event, matcher or "*", script))
+    place_skills(rec)
     write_json(RECORD, rec)
     write_json(SETTINGS, data)
 
 
-def unwire(rec):
+def unwire(rec, origin):
+    rec = dict(rec, settings_existed=origin["settings_existed"], hooks_existed=origin["hooks_existed"])
     data = load(SETTINGS) if os.path.exists(SETTINGS) else {}
     hooks = data.get("hooks", {})
     for e in rec["added"]:
@@ -532,6 +606,7 @@ def tidy(claude_existed):
 
 
 def install():
+    claude_existed = os.path.isdir(CLAUDE)  # read under the lock: another install may have just made it
     rec = load(RECORD) if os.path.exists(RECORD) else None
     if os.path.isdir(DEST) and rec is None and os.listdir(DEST):
         die("%s exists and was not installed by this script; refusing to overwrite it" % DEST)
@@ -557,9 +632,14 @@ def install():
             os.rename(DEST, old)
         os.rename(stage, DEST)
         stage = None
+        origin, new_origin = read_origin(claude_existed)
         try:
-            wire(rec)
+            if new_origin:
+                write_json(ORIGIN, origin)
+            wire(rec, origin)
         except BaseException:
+            if new_origin and os.path.exists(ORIGIN):
+                os.remove(ORIGIN)
             shutil.rmtree(DEST, ignore_errors=True)
             if old:
                 os.rename(old, DEST)  # the previous version comes back
@@ -571,7 +651,7 @@ def install():
     finally:
         if stage:
             shutil.rmtree(stage, ignore_errors=True)
-        tidy(CLAUDE_EXISTED or rec is not None or os.path.exists(RECORD))
+        tidy(claude_existed or rec is not None or os.path.exists(RECORD))
 
 
 def uninstall():
@@ -579,12 +659,24 @@ def uninstall():
         say("not installed by this script, nothing removed")
         return
     rec = load(RECORD)
-    unwire(rec)
+    origin = load(ORIGIN) if os.path.exists(ORIGIN) else rec
+    unwire(rec, origin)
+    remove_skills(rec)
     kept = remove_shipped(DEST) if os.path.isdir(DEST) else []
     os.remove(RECORD)
     for k in kept:
         print("kept (not installed by this script, or changed): " + os.path.join(DEST, k))
-    tidy(rec.get("claude_existed", True))
+    last = not [n for n in os.listdir(BASE) if n.startswith(".") and n.endswith(".installed.json")]
+    if last:
+        if not origin["settings_existed"]:
+            if os.path.exists(SETTINGS) and not load(SETTINGS):
+                os.remove(SETTINGS)
+            for n in os.listdir(CLAUDE):  # backups of a file this install created
+                if n.startswith("settings.json.bak-"):
+                    os.remove(os.path.join(CLAUDE, n))
+        if os.path.exists(ORIGIN):
+            os.remove(ORIGIN)
+    tidy(origin.get("claude_existed", True) if last else True)
     say("uninstalled")
 
 
@@ -637,6 +729,9 @@ def main(argv):
             "`%s [%s] %s`" % (ev, m or "*", s) for ev, m, s in spec["hooks"])
     else:
         wiring = "wires no hook (a command-line layer)"
+    if spec.get("skills"):
+        wiring += " and installs the skill%s %s into `~/.claude/skills/`" % (
+            "s" if len(spec["skills"]) > 1 else "", ", ".join("`%s`" % n for n, _ in spec["skills"]))
     docline = ("\nLayer documentation: [%s](%s)" % (spec["doc"], spec["doc"])) if spec["doc"] else ""
     limits = "\n".join("- " + x for x in ["Requires `python3` (standard library only) and Claude Code hooks."]
                        + spec.get("limits", []) + [IMPORT_LIMIT])
@@ -644,7 +739,8 @@ def main(argv):
         f.write(README.format(slug=slug, title=spec["title"], what=spec["what"], docline=docline,
                               wiring=wiring, limits=limits, sha=sha[:7]))
     with open(os.path.join(out, "install.sh"), "w", encoding="utf-8") as f:
-        f.write(INSTALL.replace("@SLUG@", slug).replace("@SPEC@", json.dumps([list(h) for h in spec["hooks"]])))
+        f.write(INSTALL.replace("@SLUG@", slug).replace("@SPEC@", json.dumps([list(h) for h in spec["hooks"]]))
+                .replace("@SKILLS@", json.dumps([list(k) for k in spec.get("skills", [])])))
     os.chmod(os.path.join(out, "install.sh"), 0o755)
 
     files = sorted(os.path.relpath(p, out) for b, ds, fs in os.walk(out) if ".git" not in b.split(os.sep)
