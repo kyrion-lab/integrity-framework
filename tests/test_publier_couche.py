@@ -185,6 +185,22 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(B)
         self.assertEqual(self.left(), [])
 
+    def test_origin_migration_keeps_an_event_the_user_emptied(self):
+        self.install(A)
+        settings = self.claude / "settings.json"
+        data = json.loads(settings.read_text())
+        data["hooks"]["PreToolUse"] = []
+        settings.write_text(json.dumps(data))
+        self.install(B)  # finds PreToolUse there: its record says so (new_event False)
+        origin = self.claude / "integrity" / ".origin.json"
+        data = json.loads(origin.read_text())
+        del data["events"]
+        origin.write_text(json.dumps(data))
+        self.install(B)  # the update migrates the origin
+        self.uninstall(A)
+        self.uninstall(B)
+        self.assertEqual(json.loads(settings.read_text()).get("hooks", {}).get("PreToolUse"), [])
+
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
         keep = self.claude / "settings.json.bak-manuel"
