@@ -544,10 +544,13 @@ def unwire(rec, origin):
                     groups.remove(g)  # a group this install created, now empty
                 elif not e["group_had_hooks"]:
                     del g["hooks"]  # the group had no hooks key before: give it back as it was
-        if e["event"] in hooks and not groups and e["new_event"]:
-            del hooks[e["event"]]
         print("unwired: %s [%s] %s" % (e["event"], e["matcher"] or "*",
                                        os.path.basename(shlex.split(e["command"])[1])))
+    # an event this install created goes once ALL its groups are gone (two groups on one event: only the first
+    # carries new_event, and when it is unwired the second is still there)
+    for ev in {e["event"] for e in rec["added"] if e["new_event"]}:
+        if ev in hooks and not hooks[ev]:
+            del hooks[ev]
     if "hooks" in data and not hooks and not rec.get("hooks_existed", False):
         del data["hooks"]
     original = load(rec["backup"]) if rec.get("backup") and os.path.exists(rec["backup"]) else None
