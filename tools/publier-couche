@@ -532,6 +532,7 @@ def unwire(rec, origin):
     rec = dict(rec, settings_existed=origin["settings_existed"], hooks_existed=origin["hooks_existed"])
     data = load(SETTINGS) if os.path.exists(SETTINGS) else {}
     hooks = data.get("hooks", {})
+    had_groups = {ev for ev, gs in hooks.items() if gs}  # an event the user emptied himself stays
     for e in rec["added"]:
         groups = hooks.get(e["event"], [])
         for g in list(groups):
@@ -549,7 +550,7 @@ def unwire(rec, origin):
     # an event this install created goes once ALL its groups are gone (two groups on one event: only the first
     # carries new_event, and when it is unwired the second is still there)
     for ev in {e["event"] for e in rec["added"] if e["new_event"]}:
-        if ev in hooks and not hooks[ev]:
+        if ev in hooks and not hooks[ev] and ev in had_groups:
             del hooks[ev]
     if "hooks" in data and not hooks and not rec.get("hooks_existed", False):
         del data["hooks"]

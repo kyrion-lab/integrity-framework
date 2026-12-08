@@ -106,6 +106,15 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(Q)
         self.assertEqual(json.loads((self.claude / "settings.json").read_text()), user)
 
+    def test_event_the_user_emptied_after_install_stays(self):
+        self.install(Q)  # virgin HOME: the install creates settings.json and PreToolUse
+        settings = self.claude / "settings.json"
+        data = json.loads(settings.read_text())
+        data["hooks"]["PreToolUse"] = []  # the user empties it himself
+        settings.write_text(json.dumps(data))
+        self.uninstall(Q)
+        self.assertEqual(json.loads(settings.read_text()), {"hooks": {"PreToolUse": []}})
+
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
         keep = self.claude / "settings.json.bak-manuel"
