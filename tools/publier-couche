@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""publier-couche -- build one standalone layer repository out of this repository.
+
+Usage: tools/publier-couche <layer> <output-dir>
+       tools/publier-couche --list
+
+This repository stays the only source. The output directory receives, with the
+repository layout kept as is (so every relative import and every test path still
+resolves): the layer's own files, its hooks, its tests, only the core/common
+sockets those files actually import (closure over the imports, then proven by a
+real import of every copied Python file, run from the output directory), the
+LICENSE, a short README, install.sh and a MANIFEST (source sha + sha256 of every
+file). Stdlib only. Nothing is published: no git remote, no push.
+"""
+import ast
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HOOKS = "adapters/claude-code/hooks"
+SOCKET_DIRS = ["core/common", HOOKS]  # where a shared private module (_x.py) may live
+
+# Each layer: files or directories to copy, hooks to wire (event, matcher, script + args),
+# tests, a one-line description. Hook wiring follows adapters/claude-code/settings*.example.json
+# and the layer's own doc.
+LAYERS = {
+    "promised-fix": {
+        "title": "Promised-Fix",
+        "what": "When the operator asks for the same fix twice, arms a measured probe and keeps the word "
+                "\"fixed\" off that problem until the probe says GREEN.",
+        "doc": "docs/promised-fix-verifier.md",
+        "files": ["core/promised_fix/promised_fix.py", HOOKS + "/promised-fix-detect.py",
+                  HOOKS + "/promised-fix-claim-gate.py"],
+        "hooks": [("UserPromptSubmit", "", "promised-fix-detect.py"),
+                  ("PreToolUse", "", "promised-fix-claim-gate.py")],
+        "tests": ["tests/test_promised_fix.py", "tests/test_promised_fix_hooks.py"],
+    },
+    "subagent-canary": {
+        "title": "Sub-Agent Canary",
+        "what": "Confronts a sub-agent's report with what it actually did (receipts, transcript) and flags invented work.",
+        "doc": "docs/canary-layer.md",
+        "files": ["core/canary", HOOKS + "/subagent-canary.py"],
+        "hooks": [("SubagentStop", "", "subagent-canary.py")],
+        "tests": ["tests/test_canary.py", "tests/test_canary_trapbench.py", "tests/test_subagent_canary_hook.py",
+                  "tests/fixtures/canary"],
+    },
+    "quarantine": {
+        "title": "Quarantine",
+        "what": "Keeps what a web-reading sub-agent brings back from flowing into writes and commands unchecked.",
+        "doc": "docs/quarantine-layer.md",
+        "files": ["core/quarantine", "tools/quarantine_traps.py", HOOKS + "/quarantine-check.py",
+                  HOOKS + "/quarantine-flow-gate.py", HOOKS + "/quarantine-reader-gate.py",
+                  "bench/results", "bench/traps", "docs/quarantine-layer.md"],
+        "hooks": [("SubagentStop", "researcher", "quarantine-check.py"),
+                  ("PreToolUse", "Bash", "quarantine-flow-gate.py"),
+                  ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit|Bash", "quarantine-reader-gate.py")],
+        "tests": ["tests/test_quarantine.py", "tests/test_quarantine_flow_gate.py", "tests/test_quarantine_hook.py",
+                  "tests/test_quarantine_proven.py", "tests/test_quarantine_reader_gate.py",
+                  "tests/test_quarantine_traps.py", "tests/test_quarantine_traps_report.py"],
+    },
+    "skill-guard": {
+        "title": "Skill Guard",
+        "what": "Scans a skill or plugin before you install it and refuses the dangerous ones.",
+        "doc": None,
+        "files": ["core/skill_guard/skill-guard.sh"],
+        "hooks": [],
+        "tests": ["tests/test_skill_guard.py"],
+    },
+    "shield": {
+        "title": "Shield",
+        "what": "Injects the rules a turn triggers, then has an isolated reviewer check the answer against them.",
+        "doc": "docs/shield.md",
+        "files": ["core/shield", HOOKS + "/shield-inject.py", HOOKS + "/shield-reviewer.py"],
+        "hooks": [("UserPromptSubmit", "", "shield-inject.py --agent builder"),
+                  ("Stop", "", "shield-reviewer.py --agent builder")],
+        "tests": ["tests/test_shield.py"],
+    },
+    "recall": {
+        "title": "Recall",
+        "what": "Injects the verified facts a prompt needs, and stages what the agent writes for curation.",
+        "doc": "docs/recall.md",
+        "files": ["core/recall", HOOKS + "/recall-inject.py", HOOKS + "/recall-staging.py"],
+        "hooks": [("UserPromptSubmit", "", "recall-inject.py --agent builder"),
+                  ("PostToolUse", "Write", "recall-staging.py --agent builder")],
+        "tests": ["tests/test_recall.py"],
+    },
+    "sentinel": {
+        "title": "Sentinel",
+        "what": "Proves that every wired gate is alive (journal coverage, probes) and reports the dead ones.",
+        "doc": "docs/sentinel.md",
+        # its suite proves parity with recall's existence check, so it reads core/recall/recall.py
+        "files": ["core/sentinel", "core/recall/recall.py"],
+        "hooks": [],
+        "tests": ["tests/test_sentinel.py"],
+    },
+    "governor": {
+        "title": "Governor",
+        "what": "Audits the gates from their journals, proposes changes and runs them as trials before adoption.",
+        "doc": "docs/governor.md",
+        "files": ["core/governor"],
+        "hooks": [],
+        "tests": ["tests/test_governor.py"],
+    },
+    "watch": {
+        "title": "Watch",
+        "what": "A local dashboard over the agent's transcripts and the gate journals.",
+        "doc": "docs/watch.md",
+        "files": ["tools/watch"],
+        "hooks": [],
+        "tests": ["tests/test_watch.py"],
+    },
+    "gates": {
+        "title": "Gates",
+        "what": "The Claude Code gate battery: destructive commands, dry runs, scope, settings, interlock and more.",
+        "doc": "docs/gates",
+        "files": [HOOKS + "/" + n for n in (
+            "destructive-command-gate.py", "destructive-dry-run-gate.py", "grep-quantifier-gate.py",
+            "home-prefix-gate.py", "hook-retire-gate.py", "interlock-gate.py", "interlock-stamp.py",
+            "isolated-llm-measure-gate.py", "memory-verdict-gate.py", "pgrep-self-gate.py",
+            "response-length-gate.py", "scope-stamp.py", "scope-write-gate.py", "set-e-inert-gate.py",
+            "settings-go-gate.py", "shell-false-success-gate.py", "workflow-gate.py")] + ["docs/gates"],
+        "hooks": [("PreToolUse", "Bash", "home-prefix-gate.py"),
+                  ("PreToolUse", "Bash", "grep-quantifier-gate.py"),
+                  ("PreToolUse", "Bash", "destructive-command-gate.py"),
+                  ("PreToolUse", "Bash", "hook-retire-gate.py"),
+                  ("PreToolUse", "Write|Edit|MultiEdit", "interlock-gate.py"),
+                  ("PreToolUse", "Write|Edit|MultiEdit", "settings-go-gate.py"),
+                  ("PreToolUse", "Write|Edit|MultiEdit", "shell-false-success-gate.py"),
+                  ("PreToolUse", "Write|Edit|MultiEdit", "destructive-dry-run-gate.py"),
+                  ("PreToolUse", "Write|Edit|MultiEdit", "isolated-llm-measure-gate.py"),
+                  ("PreToolUse", "Write|Edit|MultiEdit", "memory-verdict-gate.py")],
+        "tests": ["tests/test_hook_helper.py"] + ["tests/test_%s.py" % n for n in (
+            "destructive_command_gate", "destructive_dry_run_gate", "grep_quantifier_gate", "home_prefix_gate",
+            "hook_retire_gate", "interlock_gate", "isolated_llm_measure_gate", "memory_verdict_gate",
+            "pgrep_self_gate", "response_length_gate", "scope_write_gate", "set_e_inert_gate",
+            "settings_go_gate", "shell_false_success_gate", "workflow_gate")],
+    },
+}
+
+SKIP = {"__pycache__", ".gitkeep"}
+
+
+def die(msg):
+    sys.stderr.write("publier-couche: %s\n" % msg)
+    sys.exit(1)
+
+
+def copy(rel, out):
+    src = os.path.join(ROOT, rel)
+    if not os.path.exists(src):
+        die("missing in source: %s" % rel)
+    if os.path.isdir(src):
+        for base, dirs, files in os.walk(src):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP)
+            for f in sorted(files):
+                if f not in SKIP and not f.endswith(".pyc"):
+                    copy(os.path.relpath(os.path.join(base, f), ROOT), out)
+        return
+    dst = os.path.join(out, rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def imported_names(path):
+    try:
+        tree = ast.parse(open(path, encoding="utf-8").read(), path)
+    except (SyntaxError, UnicodeDecodeError):
+        return set()
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(a.name.split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def py_files(out):
+    for base, dirs, files in os.walk(out):
+        dirs[:] = [d for d in dirs if d not in SKIP and d != ".git"]
+        for f in files:
+            if f.endswith(".py"):
+                yield os.path.join(base, f)
+
+
+def add_sockets(out):
+    """Copy every private shared module (_x.py) the copied files import, to a fixed point."""
+    added = []
+    while True:
+        wanted = set()
+        for p in py_files(out):
+            wanted |= {n for n in imported_names(p) if n.startswith("_")}
+        new = []
+        for name in sorted(wanted):
+            for d in SOCKET_DIRS:
+                rel = "%s/%s.py" % (d, name)
+                if os.path.isfile(os.path.join(ROOT, rel)) and not os.path.exists(os.path.join(out, rel)):
+                    new.append(rel)
+        if not new:
+            return added
+        for rel in new:
+            copy(rel, out)
+            added.append(rel)
+
+
+CHECK = r'''
+import os, runpy, sys
+out, path, known = sys.argv[1], sys.argv[2], set(sys.argv[3].split(","))
+tried = set()
+sys.addaudithook(lambda ev, a: tried.add(a[0].split(".")[0]) if ev == "import" else None)
+sys.argv = [path]
+sys.path.insert(0, os.path.dirname(path))
+try:
+    runpy.run_path(path, run_name="__import_check__")
+except SystemExit:
+    pass
+except BaseException as e:
+    print("RAISED %s: %s" % (type(e).__name__, e)); sys.exit(3)
+missing = sorted(n for n in tried & known if n not in sys.modules)
+outside = sorted(n for n in tried & known if n in sys.modules
+                 and not os.path.realpath(getattr(sys.modules[n], "__file__", "") or "").startswith(os.path.realpath(out)))
+if missing or outside:
+    print("MISSING %s OUTSIDE %s" % (missing, outside)); sys.exit(4)
+'''
+
+
+def import_check(out):
+    """Load every copied Python file in a fresh, isolated interpreter (cwd = output dir, HOME and
+    state dir throwaway, stdin '{}'). A framework module that was asked for and not found, or found
+    outside the output dir, fails the build: the closure above is proven, not assumed."""
+    known = sorted({os.path.splitext(f)[0] for b, _, fs in os.walk(ROOT) if ".git" not in b
+                    for f in fs if f.endswith(".py")})
+    tmp = tempfile.mkdtemp(prefix="publier-couche-")
+    env = dict(os.environ, HOME=tmp, HARNESS_STATE_DIR=os.path.join(tmp, "state"), PYTHONDONTWRITEBYTECODE="1")
+    env.pop("PYTHONPATH", None)
+    bad = []
+    try:
+        for p in sorted(py_files(out)):
+            r = subprocess.run([sys.executable, "-I", "-c", CHECK, out, p, ",".join(known)], cwd=out, env=env,
+                               input="{}", capture_output=True, text=True, timeout=60)
+            if r.returncode in (3, 4):
+                bad.append("%s: %s" % (os.path.relpath(p, out), r.stdout.strip()[-300:]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if bad:
+        die("import check failed:\n  " + "\n  ".join(bad))
+
+
+README = """# integrity-{slug}
+
+**{title}**: {what}
+
+Part of the Integrity Framework by Kyrion (https://kyrion.ca).
+Full framework and documentation: https://github.com/kyrion-lab/integrity-framework{docline}
+
+## Install (Claude Code)
+
+```sh
+bash install.sh
+```
+
+Installs into `~/.claude/integrity/{slug}/`, {wiring}, runs the layer's
+tests and prints the verdict. `bash install.sh --desinstaller` removes exactly what
+it added. Requires `python3` (standard library only).
+
+Generated from integrity-framework at `{sha}` (see MANIFEST). Do not edit here:
+changes go to the framework repository.
+"""
+
+
+INSTALL = r'''#!/usr/bin/env bash
+# install.sh -- installs the "{slug}" layer of the Integrity Framework into Claude Code.
+#   bash install.sh                 copy to ~/.claude/integrity/{slug}/, wire its hooks, run its tests
+#   bash install.sh --desinstaller  remove exactly what install added (settings.json restored)
+# Generated by integrity-framework tools/publier-couche. Stdlib python3 only.
+set -euo pipefail
+
+LAYER="{slug}"
+SRC="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
+DEST="$HOME/.claude/integrity/$LAYER"
+SETTINGS="$HOME/.claude/settings.json"
+RECORD="$HOME/.claude/integrity/.$LAYER.installed.json"
+HOOKS_JSON='{hooks_json}'
+
+command -v python3 >/dev/null || {{ echo "install.sh: python3 is required" >&2; exit 1; }}
+
+merge() {{  # merge() add|remove : edits settings.json, keeps the record of what was added
+  python3 -I - "$1" "$SETTINGS" "$RECORD" "$DEST" "$HOOKS_JSON" <<'PY'
+import json, os, shutil, sys, time
+mode, settings, record, dest, spec = sys.argv[1:6]
+spec = json.loads(spec)
+
+def load(p):
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+def write(p, data):
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, p)
+
+rec = load(record) if os.path.exists(record) else None
+if mode == "add":
+    existed = os.path.exists(settings)
+    data = load(settings) if existed else {{}}
+    if rec is None:
+        rec = {{"layer": os.path.basename(dest), "settings_existed": existed, "backup": None, "added": []}}
+    if existed:
+        stem = "%s.bak-%s-%s" % (settings, rec["layer"], time.strftime("%Y%m%d-%H%M%S"))
+        backup, n = stem, 1
+        while os.path.exists(backup):  # never overwrite a backup (two installs in one second)
+            backup, n = "%s.%d" % (stem, n), n + 1
+        shutil.copy2(settings, backup)
+        if rec["backup"] is None:
+            rec["backup"] = backup  # the pre-install state, kept across re-installs
+        print("backup: " + backup)
+    hooks = data.setdefault("hooks", {{}})
+    for event, matcher, script in spec:
+        cmd = "python3 %s/adapters/claude-code/hooks/%s" % (dest, script)
+        groups = hooks.setdefault(event, [])
+        if any(h.get("command") == cmd for g in groups for h in g.get("hooks", [])):
+            continue  # already wired: idempotent
+        group = next((g for g in groups if g.get("matcher", "") == matcher), None)
+        if group is None:
+            group = {{"matcher": matcher, "hooks": []}}
+            groups.append(group)
+        group.setdefault("hooks", []).append({{"type": "command", "command": cmd}})
+        rec["added"].append([event, matcher, cmd])
+        print("wired: %s [%s] %s" % (event, matcher or "*", script))
+    os.makedirs(os.path.dirname(settings), exist_ok=True)
+    write(settings, data)
+    write(record, rec)
+else:
+    if rec is None:
+        print("nothing recorded for this layer: settings.json untouched"); sys.exit(0)
+    data = load(settings) if os.path.exists(settings) else {{}}
+    hooks = data.get("hooks", {{}})
+    for event, matcher, cmd in rec["added"]:
+        groups = hooks.get(event, [])
+        for g in groups:
+            if g.get("matcher", "") == matcher:
+                g["hooks"] = [h for h in g.get("hooks", []) if h.get("command") != cmd]
+        hooks[event] = [g for g in groups if g.get("hooks")]
+        if not hooks[event]:
+            del hooks[event]
+        print("unwired: %s [%s] %s" % (event, matcher or "*", os.path.basename(cmd.split()[1])))
+    if "hooks" in data and not hooks:
+        del data["hooks"]
+    original = load(rec["backup"]) if rec.get("backup") and os.path.exists(rec["backup"]) else None
+    if not rec["settings_existed"] and not data:
+        os.remove(settings)
+        print("settings.json removed (install had created it)")
+    elif original is not None and original == data:
+        shutil.copy2(rec["backup"], settings)  # same content: restore the exact original bytes
+        print("settings.json restored from " + rec["backup"])
+    else:
+        write(settings, data)
+        print("settings.json: layer hooks removed, other changes since install kept")
+    os.remove(record)
+PY
+}}
+
+if [ "${{1:-}}" = "--desinstaller" ] || [ "${{1:-}}" = "--uninstall" ]; then
+  merge remove
+  rm -rf "$DEST"
+  rmdir "$HOME/.claude/integrity" 2>/dev/null || true
+  echo "integrity-$LAYER: uninstalled"
+  exit 0
+fi
+
+mkdir -p "$DEST"
+( cd "$SRC" && tar --exclude=.git --exclude=__pycache__ -cf - . ) | ( cd "$DEST" && tar -xf - )
+merge add
+
+echo "integrity-$LAYER: running the layer tests from $DEST"
+LOG="$(mktemp)"
+if ( cd "$DEST" && HARNESS_STATE_DIR="$(mktemp -d)" python3 -m unittest discover -s tests -p 'test_*.py' ) >"$LOG" 2>&1; then
+  echo "VERDICT: GREEN ($(grep -E '^Ran [0-9]+ tests' "$LOG"))"
+  rm -f "$LOG"
+else
+  tail -n 20 "$LOG" >&2
+  echo "VERDICT: RED (full log: $LOG)" >&2
+  exit 1
+fi
+'''
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main(argv):
+    if argv[1:2] == ["--list"]:
+        print("\n".join(sorted(LAYERS)))
+        return
+    if len(argv) != 3 or argv[1] not in LAYERS:
+        die("usage: publier-couche <layer> <output-dir>   (layers: %s)" % ", ".join(sorted(LAYERS)))
+    slug, out = argv[1], os.path.abspath(argv[2])
+    spec = LAYERS[slug]
+    if os.path.exists(out) and os.listdir(out):
+        die("output dir not empty: %s" % out)
+    sha = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
+                         check=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    os.makedirs(out, exist_ok=True)
+    extra = ["adapters/claude-code/settings.example.json", "adapters/claude-code/settings.researcher.example.json"]
+    # the example wiring travels with any hook layer: some suites assert the layer is wired there
+    for rel in spec["files"] + spec["tests"] + ["LICENSE"] + (extra if spec["hooks"] else []):
+        copy(rel, out)
+    if spec["doc"]:
+        copy(spec["doc"], out)
+    sockets = add_sockets(out)
+    import_check(out)
+
+    wiring = ("wires %d hook(s) into `~/.claude/settings.json` (timestamped backup, idempotent merge)"
+              % len(spec["hooks"])) if spec["hooks"] else "wires no hook (a command-line layer)"
+    docline = ("\nLayer documentation: [%s](%s)" % (spec["doc"], spec["doc"])) if spec["doc"] else ""
+    with open(os.path.join(out, "README.md"), "w", encoding="utf-8") as f:
+        f.write(README.format(slug=slug, title=spec["title"], what=spec["what"], docline=docline,
+                              wiring=wiring, sha=sha[:7]))
+    hooks_json = json.dumps([list(h) for h in spec["hooks"]])
+    if "'" in hooks_json:
+        die("hook spec must not contain a single quote")
+    with open(os.path.join(out, "install.sh"), "w", encoding="utf-8") as f:
+        f.write(INSTALL.format(slug=slug, hooks_json=hooks_json))
+    os.chmod(os.path.join(out, "install.sh"), 0o755)
+
+    files = sorted(os.path.relpath(p, out) for b, ds, fs in os.walk(out) if ".git" not in b.split(os.sep)
+                   for p in (os.path.join(b, f) for f in fs) if "__pycache__" not in p)
+    with open(os.path.join(out, "MANIFEST"), "w", encoding="utf-8") as f:
+        f.write("layer: %s\nsource: kyrion-lab/integrity-framework\nsource_sha: %s%s\n"
+                % (slug, sha, " (dirty working tree)" if dirty else ""))
+        f.write("sockets: %s\n\n" % (", ".join(sockets) or "none"))
+        for rel in files:
+            f.write("%s  %s\n" % (sha256(os.path.join(out, rel)), rel))
+    print("publier-couche: %s -> %s (%d files, sockets: %s)" % (slug, out, len(files) + 1, ", ".join(sockets) or "none"))
+
+
+if __name__ == "__main__":
+    main(sys.argv)
