@@ -60,11 +60,24 @@ origin: human
 """
 
 
+def _staging_skip_re():
+    spec = importlib.util.spec_from_file_location("recall_staging_skip", HOOKS / "recall-staging.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.SKIP_RE
+
+
 def home_tempdir():
     """A temporary directory OUTSIDE the transient trees the staging hook
-    skips. Under /tmp the hook would answer skip-no-match and prove nothing."""
-    return tempfile.TemporaryDirectory(prefix="harness-recall-",
-                                       dir=os.path.expanduser("~"))
+    skips. Under /tmp the hook would answer skip-no-match and prove nothing.
+    HOME comes first; when HOME itself sits in a skipped tree (a throwaway
+    HOME under /tmp), the repository, then /dev/shm, are tried."""
+    skip = _staging_skip_re()
+    for d in (os.path.expanduser("~"), str(ROOT), "/dev/shm"):
+        real = os.path.realpath(d)
+        if os.path.isdir(real) and os.access(real, os.W_OK) and not skip.search(real + "/harness-recall-x/"):
+            return tempfile.TemporaryDirectory(prefix="harness-recall-", dir=real)
+    raise unittest.SkipTest("no writable directory outside the trees the staging hook skips")
 
 
 def run_proc(argv, payload=None, env_extra=None, raw_stdin=None):
