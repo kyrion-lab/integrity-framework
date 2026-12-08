@@ -243,10 +243,11 @@ def import_check(out):
     bad = []
     try:
         for p in sorted(py_files(out)):
-            r = subprocess.run([sys.executable, "-I", "-c", CHECK, out, p, ",".join(known)], cwd=out, env=env,
+            r = subprocess.run([sys.executable, "-I", "-B", "-c", CHECK, out, p, ",".join(known)], cwd=out, env=env,
                                input="{}", capture_output=True, text=True, timeout=60)
-            if r.returncode in (3, 4) or r.returncode < 0:
-                bad.append("%s: %s" % (os.path.relpath(p, out), r.stdout.strip()[-300:]))
+            if r.returncode != 0:
+                bad.append("%s: rc=%d %s" % (os.path.relpath(p, out), r.returncode,
+                                            (r.stdout + r.stderr).strip()[-300:]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if bad:
@@ -313,7 +314,8 @@ if mode == "add":
     existed = os.path.exists(settings)
     data = load(settings) if existed else {{}}
     if rec is None:
-        rec = {{"layer": os.path.basename(dest), "settings_existed": existed, "backup": None, "added": []}}
+        rec = {{"layer": os.path.basename(dest), "settings_existed": existed, "backup": None, "added": [],
+               "hooks_existed": "hooks" in data}}
     if existed:
         stem = "%s.bak-%s-%s" % (settings, rec["layer"], time.strftime("%Y%m%d-%H%M%S"))
         backup, n = stem, 1
@@ -339,8 +341,8 @@ if mode == "add":
         rec["added"].append([event, matcher, cmd])
         print("wired: %s [%s] %s" % (event, matcher or "*", script))
     os.makedirs(os.path.dirname(settings), exist_ok=True)
-    write(settings, data)
     write(record, rec)
+    write(settings, data)
 else:
     if rec is None:
         print("nothing recorded for this layer: settings.json untouched"); sys.exit(0)
@@ -359,7 +361,7 @@ else:
             if not hooks[event] and emptied:
                 del hooks[event]
         print("unwired: %s [%s] %s" % (event, matcher or "*", os.path.basename(shlex.split(cmd)[1])))
-    if "hooks" in data and not hooks:
+    if "hooks" in data and not hooks and not rec.get("hooks_existed", False):
         del data["hooks"]
     original = load(rec["backup"]) if rec.get("backup") and os.path.exists(rec["backup"]) else None
     if not rec["settings_existed"] and not data:
@@ -399,7 +401,9 @@ set +e
 RC=$?
 set -e
 RAN="$(grep -E '^Ran [0-9]+ tests' "$LOG" || true)"
-if [ "$RC" -ne 0 ] || [ -z "$RAN" ] || [ "$RAN" != "${{RAN#Ran 0 tests}}" ]; then
+NRAN="$(echo "$RAN" | grep -oE '[0-9]+' | head -n 1 || true)"
+NSKIP="$(grep -oE 'skipped=[0-9]+' "$LOG" | tail -n 1 | grep -oE '[0-9]+' || true)"
+if [ "$RC" -ne 0 ] || [ -z "$NRAN" ] || [ "$NRAN" -le "${{NSKIP:-0}}" ]; then
   tail -n 20 "$LOG" >&2
   if [ "$FRESH" = 1 ]; then rm -rf "$DEST"; rmdir "$HOME/.claude/integrity" 2>/dev/null || true; fi
   echo "VERDICT: RED (${{RAN:-no test ran}}; settings.json untouched; full log: $LOG)" >&2
