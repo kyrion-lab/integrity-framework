@@ -500,11 +500,12 @@ def wire(rec, origin):
             rec["backup"] = backup  # the pre-install state, kept across re-installs
         print("backup: " + backup)
     hooks = data.setdefault("hooks", {})
+    emptied = {ev for ev, gs in hooks.items() if not gs}  # measured BEFORE this install adds anything: the user's
     for event, matcher, script in SPEC:
         parts = script.split()
         cmd = " ".join(["python3", shlex.quote("%s/adapters/claude-code/hooks/%s" % (DEST, parts[0]))] + parts[1:])
         new_event = event not in hooks
-        user_emptied = event in hooks and not hooks[event]  # an empty event at install time is the user's
+        user_emptied = event in emptied  # an empty event at install time is the user's
         groups = hooks.setdefault(event, [])
         if any(h.get("command") == cmd for g in groups if g.get("matcher", "") == matcher
                for h in g.get("hooks", [])):

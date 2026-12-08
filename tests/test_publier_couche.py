@@ -136,6 +136,17 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(A)
         self.assertEqual(json.loads(settings.read_text()).get("hooks", {}).get("PreToolUse"), [])
 
+    def test_two_layers_event_the_user_emptied_then_two_groups_layer_reinstalled_stays(self):
+        self.install(Q)
+        self.install(A)
+        settings = self.claude / "settings.json"
+        data = json.loads(settings.read_text())
+        data["hooks"]["PreToolUse"] = []
+        settings.write_text(json.dumps(data))
+        self.install(Q)  # two groups: the second must not inherit new_event from A's record
+        self.uninstall(Q)
+        self.assertEqual(json.loads(settings.read_text()).get("hooks", {}).get("PreToolUse"), [])
+
     def test_last_uninstall_removes_only_backups_the_installer_made(self):
         self.claude.mkdir()
         keep = self.claude / "settings.json.bak-manuel"
