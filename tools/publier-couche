@@ -367,7 +367,9 @@ def die(msg):
 def empreinte(p):
     """The file this installer wrote, not only its bytes: same bytes put back by the user (other inode, date or
     mode) is his file, never read as ours nor removed."""
-    st = os.stat(p)
+    if os.path.islink(p):  # a link the user put there is never the backup, whatever it points to
+        return "link"
+    st = os.lstat(p)
     with open(p, "rb") as f:
         return "%s:%d:%d:%o" % (hashlib.sha256(f.read()).hexdigest(), st.st_ino, st.st_mtime_ns, st.st_mode)
 

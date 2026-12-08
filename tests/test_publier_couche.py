@@ -274,6 +274,17 @@ class PublierCoucheInstall(unittest.TestCase):
         self.uninstall(A)
         self.assertTrue(bak.exists() and bak.read_bytes() == raw)
 
+    def test_users_link_at_the_backup_path_is_never_removed(self):
+        self.claude.mkdir()
+        (self.claude / "settings.json").write_text(json.dumps({"model": "x"}))
+        self.install(A)
+        bak = next(p for p in self.claude.iterdir() if p.name.startswith("settings.json.bak-"))
+        moved = self.claude / "mine.json"
+        bak.rename(moved)
+        bak.symlink_to(moved)  # his link, pointing at the very file the installer wrote
+        self.uninstall(A)
+        self.assertTrue(bak.is_symlink())
+
     def test_non_json_file_at_the_backup_path_does_not_break_uninstall(self):
         self.claude.mkdir()
         (self.claude / "settings.json").write_text(json.dumps({"model": "x"}))
