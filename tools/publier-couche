@@ -385,14 +385,22 @@ def put_text(p, text):
 
 
 def write_json(p, data):
-    """Atomic replace; the file keeps the mode it had (a new file gets the umask default)."""
+    put_bytes(p, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+
+
+def put_bytes(p, raw):
+    """Atomic replace (temp file in the same directory, fsync, os.replace), through a symlink onto its target
+    (the link stays a link); the file keeps the mode it had (a new file gets the umask default)."""
+    p = os.path.realpath(p)
     d = os.path.dirname(p)
     os.makedirs(d, exist_ok=True)
     mode = (os.stat(p).st_mode & 0o7777) if os.path.exists(p) else (0o666 & ~UMASK)
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
-    os.close(fd)
     try:
-        put_text(tmp, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, p)
     except BaseException:
@@ -442,9 +450,11 @@ def read_origin(claude_existed):
     if os.path.exists(ORIGIN):
         return load(ORIGIN), False
     existed = os.path.exists(SETTINGS)
-    data = load(SETTINGS) if existed else {}
+    text = open(SETTINGS, encoding="utf-8").read() if existed else None
+    data = json.loads(text) if existed else {}
     return {"settings_existed": existed, "hooks_existed": "hooks" in data, "claude_existed": claude_existed,
-            "events": sorted(data.get("hooks", {})), "settings": data if existed else None}, True
+            "events": sorted(data.get("hooks", {})), "settings": data if existed else None,
+            "settings_text": text}, True
 
 
 def place_skills(rec):
@@ -600,7 +610,8 @@ def unwire(rec, origin):
             os.remove(SETTINGS)
         print("settings.json removed (install had created it)")
     elif original is not None and canon(original) == canon(data):
-        shutil.copyfile(rec["backup"], SETTINGS)  # same content: original bytes, current mode kept
+        with open(rec["backup"], "rb") as f:
+            put_bytes(SETTINGS, f.read())  # same content: original bytes, current mode kept
         print("settings.json restored from " + rec["backup"])
     elif os.path.exists(SETTINGS) or data:
         write_json(SETTINGS, data)
@@ -741,6 +752,10 @@ def uninstall():
         known = "settings" in origin or not origin["settings_existed"]
         canon = lambda v: json.dumps(v, sort_keys=True)  # true and 1 differ here, not under ==
         same = known and canon(final) == canon(origin.get("settings") if origin["settings_existed"] else None)
+        raw = (origin.get("settings_text") or "").encode("utf-8")
+        if same and raw and open(SETTINGS, "rb").read() != raw:  # layers removed out of order: same JSON, his bytes
+            put_bytes(SETTINGS, raw)
+            print("settings.json: the bytes from before the first layer are back")
         shas = dict(origin.get("backup_sha", {}), **rec.get("backup_sha", {}))
         for b in sorted(set(origin.get("backups", [])) | baks):
             if os.path.dirname(b) == CLAUDE and os.path.basename(b).startswith("settings.json.bak-") \
@@ -758,6 +773,13 @@ def uninstall():
 
 
 lock = os.open(HOME, os.O_RDONLY)
+try:  # the root install.sh holds the lock on this HOME and lends its fd: reuse it, never wait on itself
+    parent = int(os.environ.get("INTEGRITY_LOCK_FD", ""))
+    if os.path.samestat(os.fstat(parent), os.fstat(lock)):
+        os.close(lock)
+        lock = parent
+except (ValueError, OSError):
+    pass
 fcntl.flock(lock, fcntl.LOCK_EX)  # one install/uninstall at a time per HOME: settings.json is shared
 if ARG in ("--desinstaller", "--uninstall"):
     uninstall()

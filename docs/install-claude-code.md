@@ -1,7 +1,9 @@
 # Install on Claude Code (manual, step by step)
 
-There is no installer on purpose: you copy, read, then wire. A human or an agent
-can follow every step; each one ends with a check.
+Two ways. **The script**: `bash install.sh <layer>` installs one layer, `bash install.sh --all`
+all of them, `bash install.sh --desinstaller <layer>` removes one; see
+[install-layers.md](install-layers.md). **By hand**, below: you copy, read, then wire. A human
+or an agent can follow every step; each one ends with a check.
 
 Requirements: Python 3.10 or newer, Claude Code, a shell.
 
@@ -31,4 +33,5 @@ Requirements: Python 3.10 or newer, Claude Code, a shell.
    recall refresh, sentinel) are examples with explicit paths. Edit, then enable them
    yourself. The panels are under `tools/` (`docs/mission-control.md`, `docs/watch.md`).
 
-To undo: remove the entries you added in step 5. Nothing else was installed.
+To undo: remove the entries you added in step 5. Nothing else was installed by hand
+(the script way undoes itself: `bash install.sh --desinstaller --all`).
