@@ -103,5 +103,20 @@ class TestPlanLimitGate(unittest.TestCase):
         self.assertEqual(self.last_stat()["result"], "skip-disabled")
 
 
+    def test_out_of_range_pct_is_a_malformed_reading(self):
+        for pct in (101, -1, 1e9):
+            with self.subTest(pct=pct):
+                self.reading(pct)
+                self.assertEqual(self.run_hook().returncode, 0)
+                self.assertEqual(self.last_stat()["result"], "non-mesure")
+
+    def test_future_reading_never_blocks(self):
+        self.reading(99, age_s=-86400)
+        self.assertEqual(self.run_hook().returncode, 0)
+        self.assertEqual(self.last_stat()["result"], "non-mesure")
+        self.reading(99, age_s=-5)  # a few seconds of clock skew is still fresh
+        self.assertEqual(self.run_hook().returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

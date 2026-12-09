@@ -34,6 +34,7 @@ except Exception:
 
 HOOK = "plan-limit"
 DISABLE_ENV = "HARNESS_PLAN_LIMIT_GATE_DISABLE"
+FUTURE_SKEW = 300  # seconds of clock skew tolerated before a reading dated in the future is ignored
 
 
 def env_num(name, default):
@@ -70,6 +71,12 @@ def main():
         gate_stat(HOOK, "non-mesure", reason="unreadable")
         return 0
     age = time.time() - read_at
+    if any(not 0 <= p <= 100 for _, p in bars):  # also false for nan
+        gate_stat(HOOK, "non-mesure", reason="malformed")
+        return 0
+    if age < -FUTURE_SKEW:
+        gate_stat(HOOK, "non-mesure", reason="future")
+        return 0
     if age > env_num("HARNESS_USAGE_MAX_AGE", 1800.0):
         gate_stat(HOOK, "non-mesure", reason="stale", age_min=int(age // 60))
         print("[plan-limit-gate] usage reading is %d min old: new sub-agent let through" % (age // 60), file=sys.stderr)

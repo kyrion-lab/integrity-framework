@@ -52,4 +52,6 @@ reset. To go on anyway: raise `HARNESS_PLAN_STOP_PCT`, or disarm for one session
   [relaunch-threshold-gate](relaunch-threshold-gate.md) for the latter).
 - Sub-agents already running keep running; there is no kill.
 - The percentage is whatever your script writes: if it is wrong, the gate is
-  wrong with it.
+  wrong with it. A value outside 0..100 (or not a number) makes the whole
+  reading malformed and is ignored; so is a reading dated more than five
+  minutes in the future (journaled `non-mesure`, reason `malformed` / `future`).
