@@ -42,7 +42,7 @@ REDUCERS = [
     re.compile(r"\bsed\b[^|]*['\"]s(.)=\.\*\$?\1\1"),  # s/=.*//
     re.compile(r"\bsed\b[^|]*['\"]s(.)\\\(\[\^=\]\*\\\)=\.\*\1\\1\1"),  # s/\([^=]*\)=.*/\1/
     re.compile(r"\bawk\b[^|]*-F\s*['\"]?=['\"]?[^|]*\{\s*print\s+\$1\s*\}"),
-    re.compile(r"\bgrep\b[^|]*-o\w*\s+['\"]\^?\[\^=\]\*"),
+    re.compile(r"\bgrep\b[^|]*-o\w*\s+(['\"])\^\[\^=\]\*\1"),   # anchored and closed: only the NAMES
     re.compile(r"split\(b?['\"]=['\"][^)]*\)\[0\]"),
     re.compile(r"\|\s*(wc\b|grep\s+-\w*[cq]\w*\b)"),
 ]
@@ -159,4 +159,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception:
+        try:
+            gate_stat(HOOK, "fail-open")
+        except Exception:
+            pass
         sys.exit(0)       # fail-open: a broken gate never blocks the work
