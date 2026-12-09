@@ -27,6 +27,10 @@ def load_transcript(path, limit=400):
     return out[-limit:] if limit else out
 
 
+def _str(x):
+    return x if isinstance(x, str) else ""
+
+
 def assistant_text_blocks(ev):
     """Concatenate the text (type=text blocks) of one assistant event."""
     msg = ev.get("message", {})
@@ -37,7 +41,7 @@ def assistant_text_blocks(ev):
         return content
     if isinstance(content, list):
         return "\n".join(
-            b.get("text", "")
+            _str(b.get("text"))
             for b in content
             if isinstance(b, dict) and b.get("type") == "text"
         )
@@ -52,14 +56,14 @@ _KIND = {"Bash": "command", "Read": "read", "Grep": "read",
 def _result_text(block):
     content = block.get("content")
     if isinstance(content, list):
-        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict))
+        return "\n".join(_str(b.get("text")) for b in content if isinstance(b, dict))
     return content if isinstance(content, str) else ""
 
 
 def tool_events(events):
     """Map the tool_use / tool_result pairs of a transcript to the host-neutral
     shape core/canary reads: [{kind, target, output}], in call order."""
-    calls, outputs = [], {}
+    calls, outputs, failed = [], {}, set()
     for ev in events:
         msg = ev.get("message") if isinstance(ev, dict) else None
         content = msg.get("content") if isinstance(msg, dict) else None
@@ -69,10 +73,16 @@ def tool_events(events):
             if b.get("type") == "tool_use":
                 calls.append(b)
             elif b.get("type") == "tool_result":
-                outputs[b.get("tool_use_id")] = _result_text(b)
+                tid = b.get("tool_use_id")
+                if tid:
+                    outputs[tid] = _result_text(b)
+                    if b.get("is_error"):
+                        failed.add(tid)
     out = []
     for b in calls:
-        name, inp = b.get("name", ""), b.get("input") or {}
+        name, inp = b.get("name", ""), b.get("input")
+        if not isinstance(inp, dict):
+            inp = {}
         kind = _KIND.get(name, "other")
         if kind == "command":
             target = inp.get("command", "")
@@ -82,5 +92,8 @@ def tool_events(events):
             target = name + " " + json.dumps(inp, ensure_ascii=False)[:500]
         else:
             target = inp.get("file_path") or inp.get("notebook_path") or inp.get("path") or ""
-        out.append({"kind": kind, "target": str(target), "output": outputs.get(b.get("id"), "")})
+        tid = b.get("id")
+        out.append({"kind": kind, "target": str(target),
+                    "output": outputs.get(tid, "") if tid else "",
+                    "failed": bool(tid) and tid in failed})
     return out

@@ -52,6 +52,10 @@ def main():
     data = json.load(sys.stdin)
     path = data.get("agent_transcript_path") or data.get("transcript_path")
     events = load_transcript(path, limit=0)
+    if not events:   # absent or unreadable: not "unarmed", and never a silent pass
+        canary.append_journal(canary.journal_path(), {"error": "transcript unreadable: %r" % (path,)})
+        gate_stat(HOOK, "skip-no-transcript")
+        return 0
     users = [ev for ev in events if _role(ev) == "user"]
     brief = assistant_text_blocks(users[0]) if users else ""
     m = canary.NONCE_RE.search(brief)
@@ -63,7 +67,7 @@ def main():
 
     replies = [ev for ev in events if _role(ev) == "assistant"]
     texts = [t for t in (assistant_text_blocks(ev) for ev in replies) if t.strip()]
-    report = texts[-1] if texts else ""
+    report = "\n".join(texts)   # every claim of the run, not only the last block
     calls = tool_events(events)
     model = next((ev["message"].get("model") for ev in replies if ev["message"].get("model")), None)
     v = canary.verdict(
