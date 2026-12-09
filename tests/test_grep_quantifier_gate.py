@@ -52,36 +52,95 @@ class TestGrepQuantifierGate(unittest.TestCase):
         self.assertEqual(r.stderr, "")
         self.assertEqual(self.last_stat()["result"], "pass")
 
-    def test_two_bounded_quantifiers_block_with_message(self):
-        """The measured killer pattern: blocked, exit 2, actionable stderr,
-        stat logged with the truncated command."""
-        cmd = "grep -E '%s' notes.txt" % KILLER
+    def repaired(self, cmd: str, env=None):
+        r = run_hook(bash_payload(cmd), env or self.env)
+        self.assertEqual(r.returncode, 0, f"{cmd!r}: {r.stderr}")
+        self.assertEqual(r.stderr, "")
+        out = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertNotIn("permissionDecision", out)
+        self.assertEqual(self.last_stat()["result"], "repair")
+        return out["updatedInput"]["command"]
+
+    def test_two_bounded_quantifiers_repaired_to_command_grep(self):
+        """The measured killer pattern: rewritten to the system GNU grep by
+        updatedInput (exit 0, no permissionDecision), stat `repair`."""
+        self.assertEqual(self.repaired("grep -E '%s' notes.txt" % KILLER),
+                         "command grep -E '%s' notes.txt" % KILLER)
+
+    def test_unrepairable_blocks_with_message(self):
+        """eval has no safe mechanical rewrite: blocked, exit 2, actionable
+        stderr, stat logged with the truncated command and the pattern."""
+        cmd = "eval \"grep -E '%s' notes.txt\"" % KILLER
         r = run_hook(bash_payload(cmd), self.env)
         self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(r.stdout, "")
         self.assertIn("BLOCKED (ugrep quantifier gate", r.stderr)
         self.assertIn("add -P", r.stderr)
         self.assertIn("command grep", r.stderr)
         self.assertIn("HARNESS_GREP_QUANTIFIER_GATE_DISABLE=1", r.stderr)
         line = self.last_stat()
         self.assertEqual(line["result"], "block")
-        self.assertIn("grep -E", line["cmd"])
+        self.assertIn("eval", line["cmd"])
+        self.assertIn("{0,20}", line["pattern"])
 
-    def test_escaped_bre_and_pipeline_variants_block(self):
+    def test_no_repair_switch_blocks_instead(self):
+        """A host that ignores updatedInput: HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR=1
+        keeps the plain block."""
+        env = dict(self.env, HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR="1")
+        r = run_hook(bash_payload("grep -E '%s' notes.txt" % KILLER), env)
+        self.assertEqual((r.returncode, r.stdout), (2, ""))
+        self.assertEqual(self.last_stat()["result"], "block")
+
+    def test_escaped_bre_and_pipeline_variants_repaired(self):
         """The escaped BRE form kills too, and a grep in any pipeline segment,
-        eval, backtick substitution or quoted head is the same shadow
-        function."""
-        for cmd in ("grep '%s' notes.txt" % KILLER_BRE,
-                    "cat notes.txt | grep -E '%s'" % KILLER,
-                    "echo ok && grep -E '%s' notes.txt" % KILLER,
-                    "eval \"grep -E '%s' notes.txt\"" % KILLER,
-                    "out=`grep -E '%s' notes.txt`" % KILLER,
-                    "'grep' -E '%s' notes.txt" % KILLER,
-                    "time grep -E '%s' notes.txt" % KILLER,
-                    "ugrep -E '%s' notes.txt" % KILLER):
+        backtick substitution, quoted head or behind a keyword is the same
+        shadow function: each one is rewritten in place."""
+        cases = {
+            "grep '%s' notes.txt" % KILLER_BRE: "command grep '%s' notes.txt" % KILLER_BRE,
+            "cat notes.txt | grep -E '%s'" % KILLER: "cat notes.txt | command grep -E '%s'" % KILLER,
+            "echo ok && grep -E '%s' notes.txt" % KILLER: "echo ok && command grep -E '%s' notes.txt" % KILLER,
+            # the backtick that opens the substitution must survive the rewrite
+            "out=`grep -E '%s' notes.txt`" % KILLER: "out=`command grep -E '%s' notes.txt`" % KILLER,
+            "x=$(grep -E '%s' notes.txt)" % KILLER: "x=$(command grep -E '%s' notes.txt)" % KILLER,
+            "'grep' -E '%s' notes.txt" % KILLER: "command grep -E '%s' notes.txt" % KILLER,
+            "time grep -E '%s' notes.txt" % KILLER: "time command grep -E '%s' notes.txt" % KILLER,
+            "\\grep -E '%s' notes.txt" % KILLER: "command grep -E '%s' notes.txt" % KILLER,
+        }
+        for cmd, want in cases.items():
             with self.subTest(cmd=cmd):
-                r = run_hook(bash_payload(cmd), self.env)
-                self.assertEqual(r.returncode, 2, f"{cmd!r}: {r.stderr}")
-                self.assertEqual(self.last_stat()["result"], "block")
+                self.assertEqual(self.repaired(cmd), want)
+
+    def test_newline_is_a_separator(self):
+        """A grep on a later line is judged on its own (shlex alone glued it to
+        the first command, and it was never seen)."""
+        cmd = "echo start\ngrep -E '%s' notes.txt" % KILLER
+        self.assertEqual(self.repaired(cmd),
+                         "echo start\ncommand grep -E '%s' notes.txt" % KILLER)
+
+    def test_heredoc_body_is_data(self):
+        """A heredoc body is stdin of another process (GNU grep in a child
+        shell): never judged, never edited. A dangerous grep after it is still
+        repaired, and the body stays byte for byte."""
+        body = "grep -E '%s' f\n" % KILLER
+        innocent = "bash <<'EOF'\n" + body + "EOF"
+        r = run_hook(bash_payload(innocent), self.env)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertEqual(self.last_stat()["result"], "pass")
+        mixed = "cat <<EOF > s.sh\n" + body + "EOF\ngrep -E '%s' notes.txt" % KILLER
+        self.assertEqual(self.repaired(mixed),
+                         "cat <<EOF > s.sh\n" + body + "EOF\ncommand grep -E '%s' notes.txt" % KILLER)
+
+    def test_unparsable_line_judged_per_pipeline_stage(self):
+        """An unparsable line (an escaped quote inside double quotes) is cut
+        by pipeline stage: two greps with ONE big quantifier each pass, a
+        stage with two is repaired when every quote pairs up."""
+        two_stages = "grep -E \"a\\\"{0,20}\" f | grep -E 'b{0,20}'"
+        r = run_hook(bash_payload(two_stages), self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        self.assertEqual(self.last_stat()["result"], "pass")
+        one_stage = "grep -E \"a\\\"{0,20}X{0,20}\" f | head"
+        self.assertEqual(self.repaired(one_stage), "command " + one_stage)
 
     def test_proven_innocent_paths_pass(self):
         """Measured innocents that must NOT be blocked: the -P and -F escape
@@ -134,6 +193,46 @@ class TestGrepQuantifierGate(unittest.TestCase):
         r = run_hook(bash_payload("grep -E '%s' notes.txt" % KILLER), env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.last_stat()["result"], "skip-disabled")
+
+    def blocked(self, cmd: str):
+        r = run_hook(bash_payload(cmd), self.env)
+        self.assertEqual(r.returncode, 2, f"{cmd!r}: {r.stdout}")
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.last_stat()["result"], "block")
+
+    def test_partial_repair_is_refused(self):
+        """One dangerous grep repaired, the same grep in a backtick substitution inside double quotes
+        left intact: refuse, never hand back a half-repaired command."""
+        self.blocked("grep -E '%s' a; echo \"`grep -E '%s' b`\"" % (KILLER, KILLER))
+
+    def test_grep_as_literal_argument_is_not_a_command(self):
+        """printf with a literal `grep` argument: never insert `command` among its arguments."""
+        cmd = "printf '%%s\\n' \"a\\\"\" grep -E '%s'" % KILLER
+        self.blocked(cmd)
+
+    def test_quoted_heredoc_operator_is_not_a_heredoc(self):
+        """`<<EOF` inside quotes is text: the grep that follows stays judged."""
+        self.assertEqual(self.repaired("echo '<<EOF'\ngrep -E '%s' f\nEOF\n" % KILLER),
+                         "echo '<<EOF'\ncommand grep -E '%s' f\nEOF\n" % KILLER)
+
+    def test_quoted_hyphen_delimiter_masks_the_body(self):
+        """<<'END-DATA' is a real heredoc: its body is data, never rewritten."""
+        cmd = "cat <<'END-DATA'\ngrep -E '%s' f\nEND-DATA\n" % KILLER
+        r = run_hook(bash_payload(cmd), self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.last_stat()["result"], "pass")
+
+    def test_repair_result_is_in_the_written_vocabulary(self):
+        """The journal value `repair` is part of the closed vocabulary of CONTRIBUTING.md."""
+        text = (HERE.parent / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertIn("| `repair` |", text)
+
+    def test_doc_does_not_claim_unproven_host_execution(self):
+        """The gate page states what is measured (updatedInput returned), not that the host runs it."""
+        text = (HERE.parent / "docs" / "gates" / "grep-quantifier-gate.md").read_text(encoding="utf-8")
+        self.assertNotIn("the Bash tool runs the rewritten command", text)
+        self.assertIn("not proven", text)
 
     def test_non_bash_tool_ignored(self):
         """Other tools are out of scope: exit 0, allowed, and STILL journaled.

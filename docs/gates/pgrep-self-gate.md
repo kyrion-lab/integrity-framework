@@ -18,6 +18,12 @@ command line and pgrep finds it every time. `while pgrep -f 'tools/bench'; do sl
 - Lets through: a pattern that already has a class, `pgrep` without `-f`, and a bare listing
   (`pgrep -af X | head`). A listing whose output is discarded, or inside a loop or before `&&` / `||`, is a wait
   and is judged like the rest.
+- Reads the pattern as the last POSITIONAL argument: the value of a value-taking option (`-u alice`, `-u $USER`,
+  `-P 1234`) is never taken for the pattern, wherever it sits, and the repair skips it.
+- A pattern held in a variable whose value is computed at run time (`P=$(cat f)`, ``P=`cat f` ``) does not match
+  itself: that value is not written in the `bash -c` line. A variable set to literal text is expanded and judged;
+  an unknown variable is taken as self-matching.
+- A `$` that ends the pattern, or sits before `)` or `|`, is an end-of-line anchor (`'bench$'`), not a variable.
 
 ## Known limits
 

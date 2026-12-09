@@ -159,18 +159,23 @@ a gate does on almost every call it ever sees.
 
 ### 4.2 Now the block
 
-`home-prefix-gate` blocks a command prefixed with a `HOME=` assignment. Inside
-an agent's shell tool that construct returns EMPTY output with exit 0, so it
-looks exactly like a real measurement and is not one.
+`home-prefix-gate` targets a command prefixed with a `HOME=` assignment. On the
+Claude Code version where it was first written, that construct returned EMPTY
+output with exit 0, so it looked like a real measurement and was not one. On
+Claude Code 2.1.316 the output comes back (measured, see
+`docs/gates/home-prefix-gate.md`), so the gate observes by default.
+
+The gate only observes by default (exit 0); the demo below sets
+`HARNESS_HOME_PREFIX_GATE_BLOCK=1` to switch blocking on.
 
 ```sh
 echo '{"tool_name":"Bash","tool_input":{"command":"HOME=/tmp/elsewhere python3 -c \"print(1)\""}}' \
-  | python3 $HARNESS_HOME/adapters/claude-code/hooks/home-prefix-gate.py
+  | HARNESS_HOME_PREFIX_GATE_BLOCK=1 python3 $HARNESS_HOME/adapters/claude-code/hooks/home-prefix-gate.py
 echo "exit=$?"
 ```
 
 ```
-BLOCKED (HOME= prefix gate): reassigning HOME as a command prefix BREAKS the Bash tool's output capture — the output comes back EMPTY with exit=0, even for a plain print. The false result is silent and reproducible: it looks like a measurement and is not one. Instead: write a .sh that runs the trial and WRITES ITS VERDICT TO A FILE, launch it, then read the file. To just read a process's environment, `tr '\0' '\n' < /proc/<pid>/environ`. Session kill-switch: HARNESS_HOME_PREFIX_GATE_DISABLE=1
+BLOCKED (HOME= prefix gate): reassigning HOME as a command prefix BREAKS the Bash tool's output capture — the output comes back EMPTY with exit=0, even for a plain print. The false result is silent and reproducible: it looks like a measurement and is not one. Instead: write a .sh that runs the trial and WRITES ITS VERDICT TO A FILE, launch it, then read the file. To just read a process's environment, `tr '\0' '\n' < /proc/<pid>/environ | cut -d= -f1` (names only). Session kill-switch: HARNESS_HOME_PREFIX_GATE_DISABLE=1
 exit=2
 ```
 

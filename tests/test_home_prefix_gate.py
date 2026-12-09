@@ -19,6 +19,7 @@ HOOK = HERE.parent / "adapters" / "claude-code" / "hooks" / "home-prefix-gate.py
 def run_hook(stdin_text: str, env_extra: dict) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env.pop("HARNESS_HOME_PREFIX_GATE_DISABLE", None)  # isolate from the caller
+    env.pop("HARNESS_HOME_PREFIX_GATE_BLOCK", None)
     env.update(env_extra)
     return subprocess.run([sys.executable, str(HOOK)], input=stdin_text,
                           capture_output=True, text=True, env=env, timeout=30)
@@ -32,7 +33,8 @@ class TestHomePrefixGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.stats = Path(self.tmp.name) / "stats.jsonl"
-        self.env = {"HARNESS_GATE_STATS": str(self.stats)}
+        # block mode (opt-in): the detection tests below judge the blocking path
+        self.env = {"HARNESS_GATE_STATS": str(self.stats), "HARNESS_HOME_PREFIX_GATE_BLOCK": "1"}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -47,6 +49,32 @@ class TestHomePrefixGate(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stderr, "")
         self.assertEqual(self.last_stat()["result"], "pass")
+
+    def n_stats(self) -> int:
+        return len(self.stats.read_text(encoding="utf-8").splitlines()) if self.stats.exists() else 0
+
+    def test_default_mode_observes_without_blocking(self):
+        """Default (no HARNESS_HOME_PREFIX_GATE_BLOCK): the premise was measured false on Claude Code 2.1.316,
+        so a hit is journaled `observe` with the command, exit 0, nothing on stderr or stdout."""
+        env = {"HARNESS_GATE_STATS": str(self.stats)}
+        for cmd in ("HOME=/tmp/other-home python3 -V", "env -i HOME=/tmp/x python3 -V", "export HOME=/tmp/x"):
+            with self.subTest(cmd=cmd):
+                before = self.n_stats()
+                r = run_hook(bash_payload(cmd), env)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+                self.assertEqual(self.n_stats(), before + 1)   # a NEW line per call, not a stale last line
+                line = self.last_stat()
+                self.assertEqual(line["result"], "observe")
+                self.assertIn("HOME=/tmp/", line["cmd"])
+        before = self.n_stats()
+        r = run_hook(bash_payload("echo hello"), env)
+        self.assertEqual(self.n_stats(), before + 1)
+        self.assertEqual(self.last_stat()["result"], "pass")
+
+    def test_message_env_advice_passes_environ_names(self):
+        """The advice to read an environment must be the names-only form, not the raw read environ-names blocks."""
+        r = run_hook(bash_payload("HOME=/tmp/x python3 -V"), self.env)
+        self.assertIn("/proc/<pid>/environ | cut -d= -f1", r.stderr)
 
     def test_home_prefix_blocks_with_message(self):
         """Direct HOME= prefix: blocked, exit 2, actionable stderr, stat logged."""

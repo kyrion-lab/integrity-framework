@@ -56,6 +56,10 @@
           },
           {
             "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/environ-names-gate.py"
+          },
+          {
+            "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/grep-quantifier-gate.py"
           },
           {
