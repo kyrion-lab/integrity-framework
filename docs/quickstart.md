@@ -163,9 +163,12 @@ a gate does on almost every call it ever sees.
 an agent's shell tool that construct returns EMPTY output with exit 0, so it
 looks exactly like a real measurement and is not one.
 
+The gate only observes by default (exit 0); the demo below sets
+`HARNESS_HOME_PREFIX_GATE_BLOCK=1` to switch blocking on.
+
 ```sh
 echo '{"tool_name":"Bash","tool_input":{"command":"HOME=/tmp/elsewhere python3 -c \"print(1)\""}}' \
-  | python3 $HARNESS_HOME/adapters/claude-code/hooks/home-prefix-gate.py
+  | HARNESS_HOME_PREFIX_GATE_BLOCK=1 python3 $HARNESS_HOME/adapters/claude-code/hooks/home-prefix-gate.py
 echo "exit=$?"
 ```
 
