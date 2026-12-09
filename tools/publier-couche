@@ -127,6 +127,19 @@ LAYERS = {
     },
 }
 
+LAYERS["warden"] = {
+    "title": "Warden",
+    "what": "Prints (dry run by default) an nftables egress allow list for the machine: outbound traffic to "
+            "any address you did not list is logged and dropped.",
+    "doc": "docs/warden.md",
+    "files": ["adapters/claude-code/warden/warden-install.py"],
+    "hooks": [],
+    "tests": ["tests/test_airlock_gate.py"],
+}
+LAYERS["warden"]["limits"] = [
+    "Needs root and nftables to load the rules (`--apply --yes`); the default run only prints them. The list is "
+    "IP addresses, not names."]
+
 LAYERS["judge"]["limits"] = [
     "Needs the `codex` CLI on PATH (`npm install -g @openai/codex`, then `codex login`); without it the tool "
     "refuses (rc 2) and never answers VERDICT=OK. The tool is installed at "
@@ -143,6 +156,8 @@ LAYERS["skill-guard"]["limits"] = [
 # (pgrep-self, set-e-inert, scope-write's NotebookEdit, workflow, response-length) follow their own doc/docstring.
 WE = "Write|Edit|MultiEdit"
 GATES = {
+    "airlock": ("PreToolUse", "Bash|WebFetch", "Refuses to send data to a host that is not on the allow list "
+                "(curl/wget with data or upload, a secret or an expansion in a URL, WebFetch included).", []),
     "destructive-command": ("PreToolUse", "Bash", "Blocks destructive and privilege-escalation shell commands "
                             "until an explicit authorization tag is written into the command.", []),
     "destructive-dry-run": ("PreToolUse", WE, "Refuses a disk-destroying shell script written for a human "
