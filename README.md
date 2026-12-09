@@ -10,8 +10,8 @@
 
 [![CI](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-1093%20passing-brightgreen.svg)](tests/)
-[![Dependencies](https://img.shields.io/badge/dependencies-none-informational.svg)](#dependencies)
+[![Tests](https://img.shields.io/badge/tests-1093%20tests-brightgreen.svg)](tests/)
+[![Dependencies](https://img.shields.io/badge/dependencies-stdlib%20%2B%20some%20tools-informational.svg)](#dependencies)
 
 [kyrion.ca](https://kyrion.ca) · [Quickstart](docs/quickstart.md) · [Install the layers](docs/install-layers.md) · [Install by hand on Claude Code](docs/install-claude-code.md) ·
 [Install on Pi](docs/install-pi.md) · [Architecture](ARCHITECTURE.md) · [The gates](docs/gates/) · [Contributing](CONTRIBUTING.md)
@@ -121,27 +121,27 @@ layer will catch in your own sessions. How the installer works, and its limits:
 | 3. Intent Lock (`intent-lock`) | shipped | `gate-interlock` | A substantial edit is not made without a preparation step proved on disk. [Gate doc](docs/gates/interlock-gate.md). |
 | 4. Promised-Fix (`promised-fix`) | shipped | `promised-fix`, `gate-claim-evidence` | Keeps "fixed" off a problem until a measured probe says GREEN; warns on a "done" with no verification behind it. [Doc](docs/promised-fix-verifier.md). |
 | 5. Shield (`shield`) | shipped | `shield`, `gate-response-length` | Injects the rules a turn triggers, then an isolated reviewer checks the answer against them. [Doc](docs/shield.md). |
-| 6. Judge Lenses (`judge-lenses`) | shipped | `judge` | Before the agent says "done", a second model (Codex, read-only) judges the commit that holds the work. [Doc](core/judge/README.md). |
+| 6. Judge Lenses (`judge-lenses`) | shipped | `judge` | Installs the `integrity-judge` skill: a second model (Codex, read-only) judges the commit that holds the work. It is a skill you call, not a hook that forces the review. Needs the `codex` CLI. [Doc](core/judge/README.md). |
 | 7. Memory (`memory`) | shipped | `recall`, `gate-memory-verdict`, `memory-lint`, `gate-memory-neighbors` | A file memory with a verdict on top of each note, checked links and sources, and a recall of facts already verified. [Doc](docs/statutory-memory.md). |
 | 8. Quarantine (`quarantine`) | shipped | `quarantine` | What a web-reading sub-agent brings back does not flow into writes and commands unchecked. [Doc](docs/quarantine-layer.md). |
 | 9. Airlock Warden (`airlock-warden`) | shipped | `gate-airlock`, `warden` | The hook refuses to send data to a host not on the allow list; the Warden prints an egress firewall for the machine. [Doc](docs/warden.md). |
 | 10. Library Shield (`library-shield`) | shipped | `gate-install-supply` | Refuses a download piped into a shell and an install of a package the registry does not know. [Gate doc](docs/gates/install-supply-gate.md). |
 | 11. Sub-Agent Canary (`subagent-canary`) | shipped | `subagent-canary` | Confronts a sub-agent's report with what it actually did, and flags invented work. [Doc](docs/canary-layer.md). |
-| 12. Skill Guard (`skill-guard`) | shipped | `skill-guard` | Scans a skill or plugin with SkillSpector before you install it, and refuses the dangerous ones. [Script](core/skill_guard/skill-guard.sh). |
+| 12. Skill Guard (`skill-guard`) | shipped | `skill-guard` | Installs a script that scans a skill or plugin with SkillSpector and refuses the dangerous ones. You call it before installing a skill; no hook intercepts installs. Needs SkillSpector. [Script](core/skill_guard/skill-guard.sh). |
 | 13. Scope Lock (`scope-lock`) | shipped | `gate-scope-write`, `gate-workflow`, `gate-isolated-llm-measure` | An agent writes only inside its own perimeter; a workflow script and a measured LLM run are checked before they start. [Gate doc](docs/gates/scope-write-gate.md). |
 | 14. Token Budget (`token-budget`) | shipped | `gate-subagent-ceiling`, `gate-relaunch-threshold`, `gate-plan-limit` | Past a context or usage threshold, nothing new is launched, so a reserve stays for the operator. [Gate doc](docs/gates/plan-limit-gate.md). |
-| 15. Sentinel (`sentinel`) | shipped | `sentinel`, `watch` | Proves that every wired gate is alive and reports the dead ones; a local panel over the journals. [Doc](docs/sentinel.md). |
+| 15. Sentinel (`sentinel`) | shipped | `sentinel`, `watch` | Proves that every wired gate is alive and reports the dead ones; a local panel over the journals. The install copies the module and its tests. You schedule the daily check yourself (timer or cron). [Doc](docs/sentinel.md). |
 | 16. Self-Repair (`self-repair`) | shipped | `self-repair` | Detects a known failure, repairs it from a recipe, and proves the repair by running the check again. [Doc](docs/self-repair.md). |
 | 17. Loop Governor (`loop`) | shipped | `governor` | Audits the gates from their journals, and runs a proposed rule as a trial before anyone arms it. [Doc](docs/governor.md). |
-| 18. Human Approval (`human-approval`) | shipped | `gate-approval` | A production, money or destructive command runs only after a signed human approval (panel, readback, optional hardware key). [Gate doc](docs/gates/approval-gate.md). |
-| 19. Vault (`vault`) | shipped | `vault` | API keys live encrypted by age; a gate refuses an agent reading or writing a secret in clear. [Doc](docs/vault.md). |
-| 20. Restore (`restore`) | shipped | `restore` | Nightly borg backup and a test that restores the latest archive into a throwaway directory and compares it with the source. [Doc](docs/restore.md). |
+| 18. Human Approval (`human-approval`) | shipped | `gate-approval` | A production, money or destructive command runs only after a signed human approval. The install adds the Bash hook and the `approval-stamp.py` CLI. Signers must be configured. The web panel (Mission Control) is not part of `--all`. [Gate doc](docs/gates/approval-gate.md). |
+| 19. Vault (`vault`) | shipped | `vault` | Installs `harness-vault` and the gate that refuses an agent reading or writing a secret in clear. Keys are encrypted by age only after you initialize the vault and add them; the launcher needs adapting. Needs `age` and `age-keygen`. [Doc](docs/vault.md). |
+| 20. Restore (`restore`) | shipped | `restore` | Installs `restore.py`: a borg backup and a test that restores the latest archive into a throwaway directory and compares it with the source. Needs `borg`. You configure the borg repository and create and enable the systemd timer with the module's command; nothing runs nightly until you do. [Doc](docs/restore.md). |
 
 ### Earlier names
 
 Earlier versions of this page listed 21 names, each with a receipt taken on a test
 pod. Those receipts are not in this repository and are not repeated here. Each name
-maps to one of the 20 layers:
+maps to one of the 20 layers, except Governor (below):
 
 | Earlier name | Layer |
 |:--|:--|
@@ -160,8 +160,7 @@ maps to one of the 20 layers:
 | Vault | 19. Vault |
 | Restore | 20. Restore |
 
-One name has no row. "Governor", on the test pod, held a gesture as a pending decision; it has no layer of its own here.
-`core/governor/` is the unit of layer 17.
+One name has no row. "Governor", on the test pod, held a gesture as a pending decision; it has no layer of its own here. This repository also ships a module called `governor` (`core/governor/`). It is a different thing: the unit of layer 17, Loop Governor, slug `loop`.
 
 ### The gates, and the day each one was earned
 
@@ -329,12 +328,13 @@ kind.
 ```bash
 git clone https://github.com/kyrion-lab/integrity-framework.git
 cd integrity-framework
-python3 -m pytest tests/ -q         # 1093 tests, no outbound network, no install
+python3 -m pytest tests/ -q         # 1093 tests (needs pytest), no outbound network, no install
 bash install.sh --all               # then the layers, into ~/.claude
 ```
 
-The last line of `--all` says what it did. On this version it reads
-`20 installed, 0 not built yet: `.
+The last line of `--all` says what it did. With every tool present it reads
+`20 installed, 0 not built yet: `. If `borg` is missing, the Restore test fails, `--all` reports 19 installed and the failure, and exits with code 1.
+Installing is not activating: Restore, Sentinel and Vault need steps by hand (see the layer table).
 To install one layer only, give its slug or its number ([The 20 layers](#the-20-layers)).
 
 Then [**docs/quickstart.md**](docs/quickstart.md): fifteen minutes from clone to
@@ -358,14 +358,19 @@ command on that page was executed to produce it.
 
 ### Dependencies
 
-The code and its tests use the Python standard library only. There is no package
-to add to run the suite. Where an optional accelerator exists, there is a fallback
+The code uses the Python standard library only. Running the test suite needs `pytest`. Where an optional accelerator exists, there is a fallback
 and a test proving the two agree. The suites open no outbound connection: every
 LLM judge is replaced by a fixed verdict through an environment variable.
 
-Two units call a tool you install yourself: `judge` needs the `codex` CLI, and
-`skill-guard` needs SkillSpector. Without them, both refuse; neither passes by
-default.
+Some units call a tool you install yourself:
+
+- `judge` needs the `codex` CLI.
+- `skill-guard` needs SkillSpector.
+- `restore` needs `borg`, from the install on (its test fails without it).
+- `vault` needs `age` and `age-keygen`.
+- The test suite needs `pytest`.
+
+Without Codex or SkillSpector, both units refuse; neither passes by default.
 
 ### Known limits
 

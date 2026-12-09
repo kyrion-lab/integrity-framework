@@ -142,7 +142,7 @@ class TestReadme(unittest.TestCase):
 
     def test_test_counts_are_the_collected_count(self):
         raw = README.read_text(encoding="utf-8")
-        claims = re.findall(r"tests-(\d+)%20passing", raw) + re.findall(r"# (\d+) tests\b", raw)
+        claims = re.findall(r"tests-(\d+)%20tests", raw) + re.findall(r"# (\d+) tests\b", raw)
         self.assertEqual(len(claims), 2, "README.md: the badge and the Start here count are both expected")
         self.assertEqual(len(set(claims)), 1, "README.md: the badge and the Start here count differ: %s" % claims)
         # Checked here, not in a test of its own: one more test would change the very count the docs cite.
