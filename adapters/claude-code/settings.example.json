@@ -68,6 +68,10 @@
           },
           {
             "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/irreversible-git-gate.py"
+          },
+          {
+            "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/quarantine-flow-gate.py"
           }
         ]

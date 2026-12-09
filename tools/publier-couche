@@ -154,6 +154,8 @@ GATES = {
                     "(blocks mv, git mv, rm, unlink on a live hooks directory).", []),
     "interlock": ("PreToolUse", WE, "A substantial edit is never made without a preparation step proved on "
                   "disk inside its validity window.", [HOOKS + "/interlock-stamp.py"]),
+    "irreversible-git": ("PreToolUse", "Bash", "Refuses the git gestures that destroy history or uncommitted "
+                         "work for good (forced push, hard reset, forced clean, prune).", []),
     "isolated-llm-measure": ("PreToolUse", WE, "An LLM you measure runs in a neutral directory: blocks a "
                              "headless agent-CLI subprocess written without an explicit `cwd=`.", []),
     "memory-verdict": ("PreToolUse", WE, "A memory note carries its verdict on top, and the index line agrees "
