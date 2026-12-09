@@ -145,6 +145,8 @@ WE = "Write|Edit|MultiEdit"
 GATES = {
     "destructive-command": ("PreToolUse", "Bash", "Blocks destructive and privilege-escalation shell commands "
                             "until an explicit authorization tag is written into the command.", []),
+    "deny-detour": ("PreToolUse", "Bash|" + WE, "A path your permissions.deny forbids is not reached by a "
+                    "detour through another tool (cp/mv of a denied source, Edit of a Bash-denied path).", []),
     "destructive-dry-run": ("PreToolUse", WE, "Refuses a disk-destroying shell script written for a human "
                             "unless it runs dry by default.", []),
     "grep-quantifier": ("PreToolUse", "Bash", "Blocks shadowed `grep` calls with several bounded quantifiers, "
@@ -154,6 +156,8 @@ GATES = {
                     "(blocks mv, git mv, rm, unlink on a live hooks directory).", []),
     "interlock": ("PreToolUse", WE, "A substantial edit is never made without a preparation step proved on "
                   "disk inside its validity window.", [HOOKS + "/interlock-stamp.py"]),
+    "irreversible-git": ("PreToolUse", "Bash", "Refuses the git gestures that destroy history or uncommitted "
+                         "work for good (forced push, hard reset, forced clean, prune).", []),
     "isolated-llm-measure": ("PreToolUse", WE, "An LLM you measure runs in a neutral directory: blocks a "
                              "headless agent-CLI subprocess written without an explicit `cwd=`.", []),
     "memory-verdict": ("PreToolUse", WE, "A memory note carries its verdict on top, and the index line agrees "
@@ -167,7 +171,7 @@ GATES = {
                     "(`HARNESS_WRITE_SCOPE`).", [HOOKS + "/scope-stamp.py"]),
     "set-e-inert": ("PreToolUse", "Bash", "Blocks a command whose first instruction is `set -e`: inside the "
                     "agent's Bash tool it stops nothing.", []),
-    "settings-go": ("PreToolUse", WE, "A standing settings file is never edited without an explicit human GO.", []),
+    "settings-go": ("PreToolUse", "Bash|" + WE, "A standing settings file is never edited without an explicit human GO.", []),
     "shell-false-success": ("PreToolUse", WE, "Blocks shell shapes that make a script report the opposite of "
                             "the truth (false success, false failure).", []),
     "workflow": ("PreToolUse", "Workflow", "Checks a `Workflow` script before it runs: no deterministic job "

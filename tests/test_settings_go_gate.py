@@ -172,9 +172,9 @@ class TestSettingsGoGate(unittest.TestCase):
 
     def test_out_of_scope_tool_is_journaled_and_allowed(self):
         """Other tools are out of scope, and the pass-through still logs."""
-        payload = json.dumps({"tool_name": "Bash",
-                              "tool_input": {"command":
-                                             f"cat {self.conf}/settings.json"},
+        payload = json.dumps({"tool_name": "Read",
+                              "tool_input": {"file_path":
+                                             f"{self.conf}/settings.json"},
                               "cwd": self.cwd})
         r = run_hook(payload, self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -193,6 +193,140 @@ class TestSettingsGoGate(unittest.TestCase):
         r = run_hook(self.payload(f"{self.extra}/settings.json"), env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.last_stat()["result"], "pass")
+
+    # -- Bash: the same file reached through the shell ------------------
+    def bash(self, command: str, cwd: str = "") -> subprocess.CompletedProcess:
+        return run_hook(json.dumps({"tool_name": "Bash",
+                                    "tool_input": {"command": command},
+                                    "cwd": cwd or self.cwd}), self.env)
+
+    def test_bash_write_forms_to_settings_block(self):
+        """Every shell way of writing the protected file is refused (exit 2)."""
+        s = f"{self.conf}/settings.json"
+        cases = [
+            f"sed -i 's/a/b/' {s}",
+            f"sed -i.bak 's/a/b/' {s}",
+            f"sed --in-place 's/a/b/' {s}",
+            f"perl -pi -e 's/a/b/' {s}",
+            f"echo '{{}}' > {s}",
+            f"echo '{{}}' >> {s}",
+            f"echo '{{}}'>{s}",
+            f"cat new.json | tee {s}",
+            f"echo x | tee -a {s}",
+            f"truncate -s 0 {s}",
+            f"cp new.json {s}",
+            f"mv new.json {s}",
+            f"install -m 600 new.json {s}",
+            f"ln -sf new.json {s}",
+            f"rsync -a new.json {s}",
+            f"sudo cp new.json {s}",
+            f"true && cp new.json {s}",
+            f"cp new.json '{s}'",
+            f"cp new.json {self.extra}/settings.local.json",
+            f"echo '{{}}' > {self.conf}/reviewer-settings.json",
+            f"python3 -c \"open('{s}','w').write('{{}}')\"",
+            f"node -e \"require('fs').writeFileSync('{s}','{{}}')\"",
+            f"python3 -c \"import json;json.dump({{}},open('{s}','w'))\"",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                r = self.bash(cmd)
+                self.assertEqual(r.returncode, 2, f"{cmd!r}: {r.stderr}")
+                self.assertIn("BLOCKED (settings-go gate)", r.stderr)
+                line = self.last_stat()
+                self.assertEqual(line["result"], "block")
+                self.assertEqual(line["tool"], "Bash")
+
+    def test_bash_relative_target_resolves_against_cwd(self):
+        """Relative path: resolved against the payload cwd."""
+        r = self.bash("echo '{}' > .claude/settings.json",
+                      cwd=str(self.conf.parent))
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(self.last_stat()["result"], "block")
+
+    def test_bash_reads_and_other_files_pass(self):
+        """Reading the settings file, or writing anything else, is untouched."""
+        s = f"{self.conf}/settings.json"
+        cases = [
+            f"cat {s}",
+            f"grep -n hooks {s}",
+            f"jq .hooks {s}",
+            f"cp {s} {self.cwd}/backup.json",
+            f"cp {s} {self.cwd}/backup.json && echo done",
+            f"echo hi > {self.cwd}/notes.md",
+            f"echo hi | tee {self.cwd}/log.txt",
+            f"sed -i 's/a/b/' {self.cwd}/project/config.json",
+            f"sed 's/a/b/' {s}",
+            f"mv a.txt {self.cwd}/b.txt",
+            f"echo hi > {self.cwd}/some-app/settings.json",
+            f"python3 -c \"print(open('{s}').read())\"",
+            f"grep x {s} 2>&1 | head",
+            "ls -la",
+            "",
+        ]
+        for cmd in cases:
+            with self.subTest(cmd=cmd):
+                r = self.bash(cmd)
+                self.assertEqual(r.returncode, 0, f"{cmd!r}: {r.stderr}")
+                self.assertEqual(r.stderr, "")
+                self.assertEqual(self.last_stat()["result"], "pass")
+
+    def test_bash_fresh_stamp_allows_and_journals(self):
+        """A Bash write under a fresh GO stamp goes through, as skip-stamp."""
+        self.touch_stamp()
+        r = self.bash(f"sed -i 's/a/b/' {self.conf}/settings.json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.last_stat()["result"], "skip-stamp")
+
+    def test_bash_kill_switch_disarms(self):
+        env = dict(self.env, HARNESS_SETTINGS_GO_GATE_DISABLE="1")
+        payload = json.dumps({"tool_name": "Bash",
+                              "tool_input": {"command":
+                                             f"cp x {self.conf}/settings.json"},
+                              "cwd": self.cwd})
+        r = run_hook(payload, env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.last_stat()["result"], "skip-disabled")
+
+    def test_bash_unparsable_command_fails_open(self):
+        """An unbalanced quote cannot be read: pass rather than block blindly."""
+        r = self.bash(f"echo 'oops > {self.conf}/settings.json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.last_stat()["result"], "fail-open")
+
+    def test_bash_quoted_redirect_sign_is_not_a_redirection(self):
+        """A `>` inside quotes is a word: echoing it names no write target."""
+        s = f"{self.conf}/settings.json"
+        r = self.bash(f"echo '>' {s}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f'echo ">>" {s}')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f"echo x > {s}")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_bash_write_hint_is_tied_to_its_own_segment_and_path(self):
+        """A python read of the settings file then a python write elsewhere passes."""
+        s = f"{self.conf}/settings.json"
+        read_then_other = (f"python3 -c \"print(open('{s}').read())\" ; "
+                           f"python3 -c \"open('{self.cwd}/notes.txt','w').write('x')\"")
+        r = self.bash(read_then_other)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        same_call = (f"python3 -c \"d=open('{s}').read(); "
+                     f"open('{self.cwd}/notes.txt','w').write(d)\"")
+        r = self.bash(same_call)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f"python3 -c \"open('{s}','w').write('{{}}')\"")
+        self.assertEqual(r.returncode, 2, r.stderr)
+    def test_bash_python_write_is_read_per_call_even_over_several_lines(self):
+        """Python is parsed as a tree: a multi-line write_text is seen, a read inside a write elsewhere is not."""
+        s = f"{self.conf}/settings.json"
+        multi = (f"python3 -c \"from pathlib import Path\nPath(\n  '{s}'\n).write_text(\n  '{{}}'\n)\"")
+        r = self.bash(multi)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.bash(f"python3 -c \"open('{self.cwd}/notes.txt','w').write(open('{s}').read())\"")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f"python3 -c \"open('{s}','w').write('{{}}')\"")
+        self.assertEqual(r.returncode, 2, r.stderr)
 
 
 if __name__ == "__main__":
