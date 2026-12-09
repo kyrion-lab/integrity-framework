@@ -48,7 +48,7 @@ from _hook import mask_secrets  # noqa: E402
 MAX_BYTES = 400 * 1024
 SANDBOX = "read-only"
 VERDICT = re.compile(r"^\s*(`?)VERDICT=(OK|DEFAUTS\s+(\d+))\1\s*$")
-ITEM = re.compile(r"^\s*\d+[.)]\s")
+ITEM = re.compile(r"^\s*\d+[.)](\s|[^\d\s])")  # "1. x" and "1.x", not "1.5"
 PROMPT = (
     "You judge the work of another agent. Look for its REAL defects: bugs, false or missing proof, "
     "false greens (a test or a bench that passes without proving anything), departures from the criterion. "
@@ -74,10 +74,13 @@ def verdict(text):
     m = VERDICT.match(lines[-1]) if lines else None
     if not m:
         return None, None
+    items = sum(1 for l in lines[:-1] if ITEM.match(l))
     if m.group(2) == "OK":
         # an OK under a numbered list of defects contradicts itself: no verdict, never a false green
-        return (None, None) if any(ITEM.match(l) for l in lines[:-1]) else ("OK", 0)
-    return "DEFAUTS", int(m.group(3))
+        return (None, None) if items else ("OK", 0)
+    n = int(m.group(3))
+    # DEFAUTS n needs n >= 1 numbered items: a count with no list, or another list, is unreadable
+    return ("DEFAUTS", n) if n >= 1 and items == n else (None, None)
 
 
 def resolve_commit(target, repo):
@@ -94,7 +97,7 @@ def matter(target, repo, sha):
     """(description, text) of what is judged. Refuses an unreadable or empty target."""
     if os.path.isfile(target):
         try:
-            with open(target, errors="replace") as f:
+            with open(target, errors="replace", newline="") as f:  # newline="": CRLF counts as the bytes it is
                 return "the file " + os.path.realpath(target), f.read(MAX_BYTES + 1)
         except OSError as e:
             refuse("cannot read %s: %s" % (target, e.strerror))
@@ -154,6 +157,9 @@ def main():
         try:
             r = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=log, text=True, timeout=timeout)
             codex_rc, out = r.returncode, r.stdout or ""
+        except OSError as e:  # codex found on PATH but not runnable (bad interpreter, no exec bit)
+            codex_rc, out = 127, ""
+            print("integrity-judge: cannot run codex: %s" % e.strerror, file=sys.stderr)
         except subprocess.TimeoutExpired as e:
             codex_rc, out = None, (e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else e.stdout) or ""
         log.seek(0)
@@ -187,12 +193,13 @@ def main():
         "defects": n,
         "seconds": round(time.time() - start, 1),
         "sandbox": SANDBOX,
-        "answer": answer_path,
+        "answer": mask_secrets(answer_path, 300),
     }
     with open(os.path.join(jdir, "jobs.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
-    sys.stdout.write(final if final.endswith("\n") or not final else final + "\n")
+    # codex failed: its words go to stderr, so a VERDICT=OK it printed never reaches stdout
+    sys.stdout.write("" if rc == 3 and v else final if final.endswith("\n") or not final else final + "\n")
     if rc == 124:
         print("integrity-judge: codex ran past %g s and was stopped" % timeout, file=sys.stderr)
     elif rc == 3:

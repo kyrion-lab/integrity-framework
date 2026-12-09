@@ -20,7 +20,7 @@ At the end of every task that produced a commit or a file, before the words
 
    ```
    integrity-judge HEAD --critere "<what the task had to do, in one sentence>"
-   integrity-judge <first>^..HEAD --critere "..." --repo <repo>
+   integrity-judge "<first>^..HEAD" --critere "..." --repo "<repo>"
    ```
 
 3. Read the exit code and the last line:
