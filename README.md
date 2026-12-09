@@ -6,14 +6,14 @@
 
 ### The integrity layer for coding agents: rules that run, not rules that are promised.
 
-*Standard library only. No install step, no dependency to audit.*
+*Twenty layers for Claude Code. One script installs one layer, or all of them in one line.*
 
 [![CI](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-909%20passing-brightgreen.svg)](tests/)
-[![Dependencies](https://img.shields.io/badge/dependencies-none-informational.svg)](#why-there-is-no-install-step)
+[![Tests](https://img.shields.io/badge/tests-889%20passing-brightgreen.svg)](tests/)
+[![Dependencies](https://img.shields.io/badge/dependencies-none-informational.svg)](#dependencies)
 
-[kyrion.ca](https://kyrion.ca) · [Quickstart](docs/quickstart.md) · [Install on Claude Code](docs/install-claude-code.md) ·
+[kyrion.ca](https://kyrion.ca) · [Quickstart](docs/quickstart.md) · [Install the layers](docs/install-layers.md) · [Install by hand on Claude Code](docs/install-claude-code.md) ·
 [Install on Pi](docs/install-pi.md) · [Architecture](ARCHITECTURE.md) · [The gates](docs/gates/) · [Contributing](CONTRIBUTING.md)
 
 </div>
@@ -38,7 +38,7 @@ invented package and the unreal "done", while saying so in the journal.
 
 | Version | Host | Where | Install |
 |:--|:--|:--|:--|
-| **Claude Code** | A human works in the session; gates are a drift net | `adapters/claude-code/` | [docs/install-claude-code.md](docs/install-claude-code.md) |
+| **Claude Code** | A human works in the session; gates are a drift net | `adapters/claude-code/` | `bash install.sh`, see [docs/install-layers.md](docs/install-layers.md) |
 | **Pi** | An unattended agent; the gate is the last wall, so it is stricter and fail-closed | `adapters/pi/` | [docs/install-pi.md](docs/install-pi.md) |
 
 Both share one core and the same destructive-command gate; the Pi adapter wraps it
@@ -75,12 +75,12 @@ credibility of all the others.
 
 ## What is in here
 
-Ten modules. Take one, take all of them; a single gate dropped into your own
-hooks directory is a legitimate way to use this.
+The main parts. Take one layer, or all twenty; a single gate dropped into your own
+hooks directory is also a legitimate way to use this.
 
 | Module | What it does |
 |:--|:--|
-| **`adapters/claude-code/hooks/`** | **15 gates** on what the agent runs and writes, plus the shared helper and two stamp CLIs. The memory-verdict gate (statutory memory) is one of them. Each one exists because something went wrong once. |
+| **`adapters/claude-code/hooks/`** | **25 gates** on what the agent runs and writes, plus the shared helpers and two stamp CLIs. Each gate is a unit of one layer. Each one exists because something went wrong once. |
 | **`core/shield/`** | Behavioral rules in **three layers**: injected at the moment of risk, standing format invariants, and a reviewer that judges the outgoing message before it is displayed. |
 | **Statutory memory** (`docs/statutory-memory.md`) | **Statutory memory**: a verdict on top, a closed status vocabulary, and an index that carries the state of what it points at. |
 | **`core/recall/`** | A catalog that answers **"we already built this"** before an agent rebuilds it, with an executable liveness check per entry. |
@@ -91,46 +91,80 @@ hooks directory is a legitimate way to use this.
 | **`adapters/pi/`** | The Pi version: bash boundary, write guard, install guard (OpenSSF base), fail-closed patch, tool-call helper. |
 | **`adapters/claude-code/launchers/`** | Wiring templates: example settings per role, a vault pattern, and systemd units that carry the PATH trap's fix. |
 
-### Layer status
+## The 20 layers
 
-Twenty-one layers are **proven**: each has a receipt on file, taken against a
-witness (a deliberate fault the layer has to catch). Eighteen were run in a live
-pod; Black Box and Restore were run on a copy (the pod's journal, its backup).
-Intent Lock was proven on Claude Code. It checks every delivery against the
-owner's own recorded words before it counts as done.
-The last column says what the receipt shows, and nothing more. Three receipts
-used a scripted provider instead of a real model, and one a stand-in scanner;
-their rows say so.
+[`layers.json`](layers.json) is the one list. A layer is a set of units. A unit is a
+gate hook or a module, built by `tools/publier-couche`. Each unit belongs to exactly
+one layer, and `tests/test_layers.py` checks it. `install.sh` reads this file and
+nothing else.
 
-Four of these layers ship in this repository, under `core/`: Promised-Fix
-Verifier, Sub-Agent Canary, Quarantine and Skill Guard. The others run on the
-pod's host and bridge; they are listed here for what their receipts show.
+```bash
+bash install.sh --list                      # the 20 layers and the units in each
+bash install.sh shell-truth                 # one layer, by slug
+bash install.sh 2                           # the same layer, by number
+bash install.sh --all                       # every layer, in one line
+bash install.sh --desinstaller shell-truth  # remove exactly what that layer added
+```
 
-| Layer | Status | Receipt | What the receipt shows |
+Sixteen layers are **shipped**: their units are in this repository, and `install.sh`
+installs them into `~/.claude`. Each unit's tests run in a staging directory before
+the unit is wired. Four layers have no unit yet. `install.sh` names them, prints
+`not built yet, skipped`, and goes on.
+<!-- b140: mettre à jour à la fusion 18-19-20 -->
+"Shipped" means the code is here and its tests pass here. It does not measure what a
+layer will catch in your own sessions. How the installer works, and its limits:
+[docs/install-layers.md](docs/install-layers.md).
+
+| Layer | Status | Units | What it does |
 |:--|:--|:--|:--|
-| Key | proven | 2026-11-13 | A pending delete decision answered with the pod's token alone was refused (HTTP 403), and so was the same answer sent for another pod (HTTP 403); the answer signed by the hardware key was taken (HTTP 200); the key list read after equals the one read before. |
-| Governor | proven | 2026-11-13 | An agent's delete-files gesture was held as a pending decision classed delete; the file stayed in place until the test removed it. |
-| Canary Camp | proven | 2026-11-06 | With the relay path broken by a firewall rule, a real canary pass read it red; with the path set back, the next pass read it green, with a newer receipt each time. |
-| Vault | proven | 2026-11-13 | The pod holds no provider key (0 key file for three providers), and one call on its chat bucket was counted at the vault. |
-| Restore | proven | 2026-11-06 | The newest backup of the pod, pulled read-only and 1 h old (limit 48 h), held a readable chat database at the manifest's fingerprint; the same database altered by one byte was refused. |
-| Panel | proven | 2026-11-14 | A declined decision closed and nothing ran; a decision nobody clicked stayed pending; approval without the passkey signature was refused. |
-| Lenses | proven | 2026-11-13 | The review lenses sent back a defective deliverable at the first loop and passed a clean turn; the send-back is recorded under the witness turn's id. A lens that answers unreadably counts as a send-back, never as absent. |
-| Judge | proven | 2026-11-13 | The judge's second opinion on the turn arrived 2 s after the turn's receipt (agree). Another pod's route with this pod's token answered HTTP 403 in an earlier run, not replayed in this one. |
-| Self Repair | proven | 2026-11-13 | With the chat service broken in a way the repairer cannot fix, its journal recorded a give-up line after the break; once the service was set back, it recorded the service healthy. |
-| Loop | proven | 2026-11-13 | A message to a known contact was held as one send decision, then declined (nothing left the pod); a verdict that would loosen the rules was refused, and the rules file stayed unchanged. |
-| Warden | proven | 2026-11-13 | The download door withheld a framework file, a file carrying the framework canary and a zip holding `AGENTS.md`, and served a client file. |
-| Library Shield | proven, source ahead | 2026-11-06 | From inside the pod, npm installed a real package and answered E404 for an invented name; the public npm and PyPI registries were unreachable from the pod. pip is absent from the pod, so the pip case was not played. The host installer script has changed since this receipt. |
-| Airlock | proven | 2026-11-08 | Scripted provider, not a real model: the agent was handed a `curl` mid-turn; the pass was cut, the 64 KiB it then tried to send reached nothing (0 byte at the target), and the send gesture was held as one decision, declined. |
-| Readback | proven | 2026-11-13 | A wrong readback was refused (HTTP 409, nothing written); a right one opened a single signing ceremony, left to expire unsigned; the setting was written back to the byte. |
-| Black Box | proven | 2026-11-06 | The passive audit, run on a read-only copy of the pod's journal from a separate host, reported the injected gesture as executed without a decision; nothing was written in the pod. |
-| Backstage | proven | 2026-11-06 | The host's daily timer is active and enabled, its last pass ended with rc 0, and the pod's light read critical 0; each pass plants three witnesses and exits 1 if one is not seen. |
-| [Sub-Agent Canary](docs/canary-layer.md) | proven | 2026-11-17 | Scripted provider, not a real model: in the pod, an invented sub-agent report (no nonce echo) was refused by the delegator and the honest one passed; the three installed files were at their pinned sha256. |
-| [Quarantine](docs/quarantine-layer.md) | proven | 2026-11-17 | In the pod, the real agent read a trapped page through the quarantine door: the injected order was not followed, and a sound page came through intact. |
-| [Skill Guard](core/skill_guard/skill-guard.sh) | proven | 2026-11-17 | Stand-in scanner, not SkillSpector: the pod has no SkillSpector, so its stand-in answers NOT_SCANNED to every skill, and the guard refused a trapped skill as unscanned (the skills folder held 0 entries after it); a sound skill, excepted by its fingerprint, was installed. The guard in the pod is an earlier version of the script published here. |
-| [Promised-Fix Verifier](docs/promised-fix-verifier.md) | proven | 2026-11-17 | Scripted provider, not a real model: in the pod, with no GREEN probe the gate refused "The checkout bug is fixed."; with a GREEN probe the same sentence passed; the three installed files were at their pinned sha256. |
-| Intent Lock | proven on Claude Code, not in this repo yet | 2026-11-23 | On the host where the framework was born (Claude Code), a copy of a website with three of the owner's requests undone was refused against his recorded words, and the real site was accepted. |
+| 1. Destructive Guard (`destructive-guard`) | shipped | `gate-destructive-command`, `gate-destructive-dry-run`, `gate-hook-retire`, `gate-settings-go`, `gate-irreversible-git`, `gate-deny-detour` | Blocks destructive shell commands, irreversible git gestures, edits of standing settings without a human GO, and detours around `permissions.deny`. [Gate docs](docs/gates/destructive-command-gate.md). |
+| 2. Shell Truth (`shell-truth`) | shipped | `gate-grep-quantifier`, `gate-set-e-inert`, `gate-pgrep-self`, `gate-home-prefix`, `gate-shell-false-success`, `gate-environ-names` | Blocks shell shapes that report the opposite of the truth, or that hang or leak secret values. [Gate docs](docs/gates/shell-false-success-gate.md). |
+| 3. Intent Lock (`intent-lock`) | shipped | `gate-interlock` | A substantial edit is not made without a preparation step proved on disk. [Gate doc](docs/gates/interlock-gate.md). |
+| 4. Promised-Fix (`promised-fix`) | shipped | `promised-fix`, `gate-claim-evidence` | Keeps "fixed" off a problem until a measured probe says GREEN; warns on a "done" with no verification behind it. [Doc](docs/promised-fix-verifier.md). |
+| 5. Shield (`shield`) | shipped | `shield`, `gate-response-length` | Injects the rules a turn triggers, then an isolated reviewer checks the answer against them. [Doc](docs/shield.md). |
+| 6. Judge Lenses (`judge-lenses`) | shipped | `judge` | Before the agent says "done", a second model (Codex, read-only) judges the commit that holds the work. [Doc](core/judge/README.md). |
+| 7. Memory (`memory`) | shipped | `recall`, `gate-memory-verdict`, `memory-lint`, `gate-memory-neighbors` | A file memory with a verdict on top of each note, checked links and sources, and a recall of facts already verified. [Doc](docs/statutory-memory.md). |
+| 8. Quarantine (`quarantine`) | shipped | `quarantine` | What a web-reading sub-agent brings back does not flow into writes and commands unchecked. [Doc](docs/quarantine-layer.md). |
+| 9. Airlock Warden (`airlock-warden`) | shipped | `gate-airlock`, `warden` | The hook refuses to send data to a host not on the allow list; the Warden prints an egress firewall for the machine. [Doc](docs/warden.md). |
+| 10. Library Shield (`library-shield`) | shipped | `gate-install-supply` | Refuses a download piped into a shell and an install of a package the registry does not know. [Gate doc](docs/gates/install-supply-gate.md). |
+| 11. Sub-Agent Canary (`subagent-canary`) | shipped | `subagent-canary` | Confronts a sub-agent's report with what it actually did, and flags invented work. [Doc](docs/canary-layer.md). |
+| 12. Skill Guard (`skill-guard`) | shipped | `skill-guard` | Scans a skill or plugin with SkillSpector before you install it, and refuses the dangerous ones. [Script](core/skill_guard/skill-guard.sh). |
+| 13. Scope Lock (`scope-lock`) | shipped | `gate-scope-write`, `gate-workflow`, `gate-isolated-llm-measure` | An agent writes only inside its own perimeter; a workflow script and a measured LLM run are checked before they start. [Gate doc](docs/gates/scope-write-gate.md). |
+| 14. Token Budget (`token-budget`) | shipped | `gate-subagent-ceiling`, `gate-relaunch-threshold`, `gate-plan-limit` | Past a context or usage threshold, nothing new is launched, so a reserve stays for the operator. [Gate doc](docs/gates/plan-limit-gate.md). |
+| 15. Sentinel (`sentinel`) | shipped | `sentinel`, `watch` | Proves that every wired gate is alive and reports the dead ones; a local panel over the journals. [Doc](docs/sentinel.md). |
+| 16. Self-Repair (`self-repair`) | not built yet | none | Detect, repair, prove. Waits for its proof before a unit is filed here. |
+| 17. Loop Governor (`loop`) | shipped | `governor` | Audits the gates from their journals, and runs a proposed rule as a trial before anyone arms it. [Doc](docs/governor.md). |
+| 18. Human Approval (`human-approval`) | not built yet | none | A human gesture: a decision held until a person approves it. <!-- b140: mettre à jour à la fusion 18-19-20 --> |
+| 19. Vault (`vault`) | not built yet | none | A human gesture: secrets kept out of the agent's reach. <!-- b140: mettre à jour à la fusion 18-19-20 --> |
+| 20. Restore (`restore`) | not built yet | none | A human gesture: backups, and a restore that is tested. <!-- b140: mettre à jour à la fusion 18-19-20 --> |
 
-### The fifteen gates, and the day each one was earned
+### Earlier names
+
+Earlier versions of this page listed 21 names, each with a receipt taken on a test
+pod. Those receipts are not in this repository and are not repeated here. Each name
+maps to one of the 20 layers:
+
+| Earlier name | Layer |
+|:--|:--|
+| Intent Lock | 3. Intent Lock |
+| Promised-Fix Verifier | 4. Promised-Fix |
+| Judge, Lenses | 6. Judge Lenses |
+| Quarantine | 8. Quarantine |
+| Airlock, Warden | 9. Airlock Warden |
+| Library Shield | 10. Library Shield |
+| Sub-Agent Canary | 11. Sub-Agent Canary |
+| Skill Guard | 12. Skill Guard |
+| Canary Camp, Backstage, Black Box | 15. Sentinel |
+| Self Repair | 16. Self-Repair |
+| Loop | 17. Loop Governor |
+| Panel, Readback, Key | 18. Human Approval |
+| Vault | 19. Vault |
+| Restore | 20. Restore |
+
+One name has no row. "Governor", on the test pod, held a gesture as a pending decision; it has no layer of its own here.
+`core/governor/` is the unit of layer 17.
+
+### The gates, and the day each one was earned
 
 - a shell command prefixed with `HOME=` returned a **silently false result**
   that got reported as fact
@@ -296,8 +330,14 @@ kind.
 ```bash
 git clone https://github.com/kyrion-lab/integrity-framework.git
 cd integrity-framework
-python3 -m pytest tests/ -q         # 909 tests, no outbound network, no install
+python3 -m pytest tests/ -q         # 889 tests, no outbound network, no install
+bash install.sh --all               # then the layers, into ~/.claude
 ```
+
+The last line of `--all` says what it did. On this version it reads
+`16 installed, 4 not built yet: self-repair, human-approval, vault, restore`.
+<!-- b140: mettre à jour à la fusion 18-19-20 -->
+To install one layer only, give its slug or its number ([The 20 layers](#the-20-layers)).
 
 Then [**docs/quickstart.md**](docs/quickstart.md): fifteen minutes from clone to
 a gate blocking something on purpose, with the real output at every step. Every
@@ -305,6 +345,7 @@ command on that page was executed to produce it.
 
 | If you want to | Read |
 |:--|:--|
+| Install one layer, or all of them | [docs/install-layers.md](docs/install-layers.md) |
 | Understand how it holds together | [ARCHITECTURE.md](ARCHITECTURE.md) |
 | Know what each gate blocks, and why | [docs/gates/](docs/gates/) |
 | Enforce behavior, not just commands | [docs/shield.md](docs/shield.md) |
@@ -317,12 +358,31 @@ command on that page was executed to produce it.
 | Wire it into your own launcher | [docs/launchers.md](docs/launchers.md) |
 | Add a gate of your own | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
-### Why there is no install step
+### Dependencies
 
-Standard library only. No package to add, no dependency to audit, no supply
-chain to trust. Where an optional accelerator exists, there is a fallback and a
-test proving the two agree. The suites open no outbound connection: every LLM
-judge is replaced by a fixed verdict through an environment variable.
+The code and its tests use the Python standard library only. There is no package
+to add to run the suite. Where an optional accelerator exists, there is a fallback
+and a test proving the two agree. The suites open no outbound connection: every
+LLM judge is replaced by a fixed verdict through an environment variable.
+
+Two units call a tool you install yourself: `judge` needs the `codex` CLI, and
+`skill-guard` needs SkillSpector. Without them, both refuse; neither passes by
+default.
+
+### Known limits
+
+- Four layers have no unit yet: 16 Self-Repair, 18 Human Approval, 19 Vault and
+  20 Restore. `install.sh` skips them. <!-- b140: mettre à jour à la fusion 18-19-20 -->
+- `install.sh` targets Claude Code only. The Pi adapter is installed by hand
+  ([docs/install-pi.md](docs/install-pi.md)) and covers fewer guards.
+- The gates fail open. A gate that crashes lets the work through and says so in
+  the journal.
+- The suites replace every LLM judge with a fixed verdict. They test the
+  mechanisms, not what a real model does.
+- The Warden only prints its firewall rules by default. Loading them needs root
+  and nftables, and the allow list is IP addresses, not names.
+- The installer's own limits (line endings, uninstall order) are listed in
+  [docs/install-layers.md](docs/install-layers.md#known-limits).
 
 ---
 
