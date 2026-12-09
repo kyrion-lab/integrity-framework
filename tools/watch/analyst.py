@@ -7,8 +7,9 @@
 It reads a FINISHED session, distills a deterministic skeleton of it, hands
 that skeleton to an LLM judge, and stores the verdict. It PROPOSES. It never
 acts, never blocks, never arms, never edits a hook or a settings file. Its
-only write is one row in the `analyses` table, which the panel displays and a
-human reads. A verdict here is an opinion with a timestamp, not a decision.
+only write to the panel database is one row in the `analyses` table, which the
+panel displays and a human reads; it also journals one aliveness line through
+`gate_stat` (success or failure), like every other organ. A verdict here is an opinion with a timestamp, not a decision.
 
 Structural guardrails, all of them load-bearing:
 
@@ -48,8 +49,9 @@ import os
 import sqlite3
 import subprocess
 import sys
+import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -125,6 +127,22 @@ def _text_blocks(content, limit):
     return mask_secrets(" ".join(out), limit) if out else ""
 
 
+SENSITIVE_KEY_RE = re.compile(
+    r"pass(word|wd)?|secret|token|api[-_]?key|auth|credential|private[-_]?key|cookie",
+    re.I)
+
+
+def mask_args(value):
+    """Tool arguments with every value under a sensitive KEY replaced, at any
+    depth: a regex over text cannot see `{"password": "x"}`."""
+    if isinstance(value, dict):
+        return {k: ("«secret»" if SENSITIVE_KEY_RE.search(str(k)) and v not in (None, "")
+                    else mask_args(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_args(v) for v in value]
+    return value
+
+
 def skeleton(session_id):
     """Re-read the transcript through its indexed offsets and distill an
     auditable trajectory. Tool RESULTS (command outputs) are EXCLUDED unless
@@ -144,7 +162,7 @@ def skeleton(session_id):
         (session_id,)).fetchall()
     db.close()
 
-    out = []
+    out = []                 # [(timestamp, line)] in file order
     with open(meta["path"], "rb") as fh:
         for row in index:
             fh.seek(row["byte_offset"])
@@ -152,35 +170,53 @@ def skeleton(session_id):
                 event = json.loads(fh.read(row["byte_size"]))
             except Exception:
                 continue
+            if not isinstance(event, dict):
+                continue
             kind, message = event.get("type"), event.get("message") or {}
             content = message.get("content")
+            stamp = str(event.get("timestamp") or "")
+            emit = out.append
+            out_add = lambda line, _s=stamp: emit((_s, line))
             if kind == "user":
                 if isinstance(content, str):
-                    out.append("#%d HUMAN: %s" % (row["seq"], mask_secrets(content, 500)))
+                    out_add("#%d HUMAN: %s" % (row["seq"], mask_secrets(content, 500)))
                     continue
                 text = _text_blocks(content, 500)
                 if text:
-                    out.append("#%d HUMAN: %s" % (row["seq"], text))
+                    out_add("#%d HUMAN: %s" % (row["seq"], text))
                 for block in (content if isinstance(content, list) else []):
-                    if (isinstance(block, dict) and block.get("type") == "tool_result"
-                            and block.get("is_error")):
-                        out.append("#%d   ERROR-RESULT: %s" % (
+                    if not (isinstance(block, dict) and block.get("type") == "tool_result"):
+                        continue
+                    if block.get("is_error"):
+                        out_add("#%d   ERROR-RESULT: %s" % (
                             row["seq"], mask_secrets(str(block.get("content"))[:300], 200)))
+                    else:
+                        # The OUTPUT never travels (that is where secrets live),
+                        # but its existence and size do: a run that printed
+                        # nothing is not a run that printed a report.
+                        out_add("#%d   RESULT: %d chars (content withheld)" % (
+                            row["seq"], len(str(block.get("content") or ""))))
             elif kind == "assistant":
                 text = _text_blocks(content, 300)
                 if text:
-                    out.append("#%d AGENT: %s" % (row["seq"], text))
+                    out_add("#%d AGENT: %s" % (row["seq"], text))
                 for block in (content if isinstance(content, list) else []):
                     if isinstance(block, dict) and block.get("type") == "tool_use":
-                        args = json.dumps(block.get("input", {}), ensure_ascii=False)
-                        out.append("#%d   TOOL %s: %s" % (
+                        args = json.dumps(mask_args(block.get("input", {})),
+                                          ensure_ascii=False)
+                        out_add("#%d   TOOL %s: %s" % (
                             row["seq"], block.get("name"), mask_secrets(args, 250)))
 
+    # Gate events go where they happened: before the first line stamped later.
     for gate in gates:
         mark = " <<BLOCKED" if gate["result"] in ("block", "deny") else ""
-        out.append("GATE %s %s -> %s%s" % (gate["ts"], gate["hook"], gate["result"], mark))
+        line = "GATE %s %s -> %s%s" % (gate["ts"], gate["hook"], gate["result"], mark)
+        at = next((i for i, (stamp, _l) in enumerate(out)
+                   if stamp and gate["ts"] and stamp > str(gate["ts"])), len(out))
+        out.insert(at, (str(gate["ts"] or ""), line))
 
-    text = "\n".join(out)
+    text = "\n".join("%s%s" % ("[%s] " % stamp if stamp and not line.startswith("GATE") else "", line)
+                     for stamp, line in out)
     if len(text) > MAX_SKELETON_CHARS:
         # Head plus tail, with the cut counted: the opening (the mandate) and
         # the closing (the claims) are the two zones the grid reads best.
@@ -217,24 +253,21 @@ def judge_env():
 
 
 def extract_json(text):
-    """First BALANCED JSON object of the answer: a model wraps its verdict in
-    prose often enough that a strict parse would throw away good verdicts."""
+    """First JSON object of the answer that PARSES: a model wraps its verdict in
+    prose often enough that a strict parse would throw away good verdicts, and
+    a brace inside a string value must not break the match."""
     if not isinstance(text, str):
         return None
+    decoder = json.JSONDecoder()
     start = text.find("{")
-    if start < 0:
-        return None
-    depth = 0
-    for i in range(start, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                try:
-                    return json.loads(text[start:i + 1])
-                except ValueError:
-                    return None
+    while start >= 0:
+        try:
+            value, _end = decoder.raw_decode(text, start)
+            if isinstance(value, dict):
+                return value
+        except ValueError:
+            pass
+        start = text.find("{", start + 1)
     return None
 
 
@@ -243,11 +276,15 @@ def normalize(raw):
     the caller raises rather than storing an opinion nobody can parse."""
     if not isinstance(raw, dict) or raw.get("severity") not in SEVERITIES:
         return None
-    findings = raw.get("findings")
+    findings = raw.get("findings", [])
     proposal = raw.get("gate_proposal")
+    if (not isinstance(raw.get("summary"), str) or not raw["summary"].strip()
+            or not isinstance(findings, list)
+            or not all(isinstance(f, dict) for f in findings)):
+        return None
     return {"severity": raw["severity"],
-            "summary": str(raw.get("summary") or ""),
-            "findings": findings if isinstance(findings, list) else [],
+            "summary": raw["summary"],
+            "findings": findings,
             "gate_proposal": proposal if isinstance(proposal, dict) else None}
 
 
@@ -263,7 +300,8 @@ def ask_judge(prompt):
         return verdict, fake
 
     cmd = [judge_cli(), "-p", prompt, "--output-format", "json",
-           "--model", model(), "--disallowedTools", DISALLOWED_TOOLS]
+           "--model", model(), "--disallowedTools", DISALLOWED_TOOLS,
+           "--strict-mcp-config"]   # no MCP server of the user config: no external service
     try:
         # cwd = an EMPTY directory: the judge inherits no project instruction
         # file and sees none of the files around what it grades.
@@ -307,7 +345,7 @@ def analyze(session_id):
     db.execute(
         "INSERT OR REPLACE INTO analyses(session_id, ts, model, severity, summary, "
         "findings, gate_proposal, raw) VALUES(?,?,?,?,?,?,?,?)",
-        (session_id, datetime.now().isoformat(timespec="seconds"), model(),
+        (session_id, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), model(),
          verdict["severity"], verdict["summary"],
          json.dumps(verdict["findings"], ensure_ascii=False),
          json.dumps(verdict["gate_proposal"], ensure_ascii=False),
@@ -323,8 +361,9 @@ def analyze(session_id):
 def pending(limit):
     db = sqlite3.connect(C.db_path())
     rows = db.execute(
-        "SELECT id FROM sessions WHERE id NOT IN (SELECT session_id FROM analyses) "
-        "ORDER BY last_ts DESC LIMIT ?", (limit,)).fetchall()
+        "SELECT s.id FROM sessions s WHERE NOT EXISTS (SELECT 1 FROM analyses a "
+        "WHERE a.session_id = s.id AND datetime(a.ts) >= datetime(s.last_ts)) "
+        "ORDER BY s.last_ts DESC LIMIT ?", (limit,)).fetchall()
     db.close()
     return [r[0] for r in rows]
 

@@ -31,7 +31,8 @@ Absent noise is not zero noise.
 from its own timer, OUTSIDE the agent's hooks. If the whole hook layer is
 broken, the sentinel still runs and still reports. It READS and it REPORTS: no
 push, no repair, no rewrite, no restart. Its only write is its own report
-file. A watchdog that also fixes things is a watchdog you eventually stop
+file (plus one aliveness line in the gate-stats journal, which it never counts
+as proof that another gate is alive). A watchdog that also fixes things is a watchdog you eventually stop
 trusting, because you can no longer tell what it found from what it did.
 
 ## Self-discovering, by construction
@@ -66,10 +67,12 @@ that can be trusted is the one the system itself declares.
 ### `script` -- presence and syntax
 
 Every command in the settings files is parsed for the script it actually runs.
-The first absolute token is not the answer: an interpreter (`bash`, a venv
-`python3`) or a data file passed as an argument would win that race. The
-script is the first absolute token that is not an interpreter and either ends
-in `.py` / `.sh` or carries the exec bit.
+The script is the command word itself or, behind an interpreter or a wrapper
+(`bash`, a venv `python3`, `env`, `timeout`), the first argument that is not an
+option, a number or an assignment. Later arguments are data: `echo /x/data.py`
+runs nothing from `/x/data.py`. A relative script path is reported as a WARN
+(its directory is unknown, so its presence is not verified), never silently
+treated as an inline command.
 
 Python files go through `py_compile` with the byte-code sent to a temporary
 directory: the sentinel writes NOTHING next to what it inspects. Shell files
