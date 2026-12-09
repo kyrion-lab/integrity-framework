@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -103,7 +104,7 @@ def int_env(name: str, default: int) -> int:
     """Positive integer from the environment; anything else is ignored, so a
     typo cannot silently disarm a timeout or a freshness window."""
     raw = (os.environ.get(name) or "").strip()
-    return int(raw) if raw.isdigit() and int(raw) > 0 else default
+    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else default
 
 
 def agent_name(argv) -> str:
@@ -119,7 +120,8 @@ def agent_name(argv) -> str:
 
 
 def marker_path(agent: str) -> str:
-    return os.path.join(STATE_DIR, "shield", "%s-trigger.json" % agent.lower())
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent.lower()).lstrip(".") or "agent"
+    return os.path.join(STATE_DIR, "shield", "%s-trigger.json" % safe)
 
 
 def judge_cli() -> str:
@@ -160,8 +162,9 @@ def rubric(slugs) -> str:
     the prompt sits at the front, where a prompt cache can reach it."""
     lines = []
     for trigger in load_triggers():
-        slug = str(trigger.get("memory") or "")
-        if slugs and slug not in slugs:
+        # Same identifier shield-inject.py arms: memory, else the rule, cut at 80.
+        slug = str(trigger.get("memory") or trigger.get("rule") or "")[:80]
+        if slugs is not None and slug not in slugs:
             continue
         lines.append("- %s: %s" % (slug or "rule", trigger.get("rule") or ""))
     return ("RUBRIC (the rules to check):\n" + "\n".join(lines) + "\n"
@@ -258,6 +261,8 @@ def main() -> int:
         return 0
 
     output = last_assistant_text(data.get("transcript_path"))
+    if not output.strip() and isinstance(data.get("last_assistant_message"), str):
+        output = data["last_assistant_message"]
     if not output.strip():
         gate_stat(HOOK, "skip-no-text", agent=agent)
         return 0   # nothing to judge
@@ -269,7 +274,10 @@ def main() -> int:
     if verdict is None:
         gate_stat(HOOK, "fail-open", agent=agent, duration_ms=duration_ms)
         return 0
-    if not verdict.get("violation"):
+    if not isinstance(verdict.get("violation"), bool):
+        gate_stat(HOOK, "fail-open", agent=agent, duration_ms=duration_ms)
+        return 0   # {} or "false": a malformed verdict is no verdict
+    if not verdict["violation"]:
         gate_stat(HOOK, "pass", agent=agent, duration_ms=duration_ms)
         return 0
 
