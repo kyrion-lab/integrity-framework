@@ -171,7 +171,7 @@ GATES = {
                     "(`HARNESS_WRITE_SCOPE`).", [HOOKS + "/scope-stamp.py"]),
     "set-e-inert": ("PreToolUse", "Bash", "Blocks a command whose first instruction is `set -e`: inside the "
                     "agent's Bash tool it stops nothing.", []),
-    "settings-go": ("PreToolUse", WE, "A standing settings file is never edited without an explicit human GO.", []),
+    "settings-go": ("PreToolUse", "Bash|" + WE, "A standing settings file is never edited without an explicit human GO.", []),
     "shell-false-success": ("PreToolUse", WE, "Blocks shell shapes that make a script report the opposite of "
                             "the truth (false success, false failure).", []),
     "workflow": ("PreToolUse", "Workflow", "Checks a `Workflow` script before it runs: no deterministic job "

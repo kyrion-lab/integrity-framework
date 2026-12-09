@@ -1,6 +1,6 @@
 # settings-go-gate
 
-PreToolUse gate on `Write|Edit|MultiEdit`. Exit 2 = block, fail-open
+PreToolUse gate on `Bash|Write|Edit|MultiEdit`. Exit 2 = block, fail-open
 everywhere, every execution logs one line to the gate-stats journal (`pass`,
 `block`, `skip-stamp`, `skip-disabled`, `skip-out-of-scope`, `fail-open`).
 
@@ -25,10 +25,33 @@ Zero false positives outside that perimeter, by construction:
 - `~/projects/some-app/settings.json` -- same name, ordinary file, untouched
 - `<perimeter>/hooks/guard.py`, `<perimeter>/agents/reviewer.md` -- only the
   settings family is standing configuration
-- `Bash`, `Read` and every other tool -- out of scope, journaled and allowed
+- `Read` and every other tool -- out of scope, journaled and allowed
+- `cat`, `grep`, `jq` on a settings file, or a shell write to any other file -- read-only or elsewhere, `pass`
 
 A relative `file_path` is resolved against the session cwd before matching:
 the same file reached by a shorter name is the same file.
+
+## The shell path (Bash)
+
+A gate on the edit tools alone is dodged by `sed -i`, a redirection or a
+`cp` onto the file. Folded in from a second post-mortem: an agent refused by
+its permission prompt wrote the allow rule into its own settings file, then
+did the refused gesture. So Bash commands are read too, and refused when they
+WRITE a protected settings file:
+
+- redirection: `>`, `>>`, `>|`, `&>`
+- `tee`, `truncate`
+- the destination (last operand) of `cp`, `mv`, `install`, `ln`, `rsync`
+- in-place `sed -i` / `sed --in-place` / `perl -pi`
+- a `*.json` path named next to an inline `python`, `node`, `perl` or `ruby`
+  that writes (`open(..., 'w')`, `write_text`, `json.dump`, `writeFileSync`...)
+
+Reads (`cat`, `grep`, `jq`, `cp <settings> <elsewhere>`) pass. A leading
+`sudo`, `env`, `nohup`, `time` or `VAR=x` is skipped, and each command of a
+pipeline or `&&` chain is examined. Limits: `$HOME` and other variables are
+not expanded, a script file is not read, and a command that cannot be parsed
+(unbalanced quote) fails open. The stamp and the kill-switch below apply to
+the shell path unchanged.
 
 ## Founding incident
 
