@@ -145,6 +145,8 @@ WE = "Write|Edit|MultiEdit"
 GATES = {
     "destructive-command": ("PreToolUse", "Bash", "Blocks destructive and privilege-escalation shell commands "
                             "until an explicit authorization tag is written into the command.", []),
+    "deny-detour": ("PreToolUse", "Bash|" + WE, "A path your permissions.deny forbids is not reached by a "
+                    "detour through another tool (cp/mv of a denied source, Edit of a Bash-denied path).", []),
     "destructive-dry-run": ("PreToolUse", WE, "Refuses a disk-destroying shell script written for a human "
                             "unless it runs dry by default.", []),
     "grep-quantifier": ("PreToolUse", "Bash", "Blocks shadowed `grep` calls with several bounded quantifiers, "
