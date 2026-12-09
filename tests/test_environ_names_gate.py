@@ -34,6 +34,8 @@ BLOCKED = [
     "xargs -0 -n1 < /proc/42/environ | sed 's/API_KEY=.*/API_KEY=x/'",   # masks one key only
     "tr '\\0' '\\n' < /proc/42/environ | tee /tmp/env.txt | cut -d= -f1",  # copy before reduction
     "strings /proc/$PID/environ > /tmp/e; echo done",
+    "tr '\\0' '\\n' < /proc/42/environ | grep -o '[^=]*'",          # unanchored: value fragments
+    "tr '\\0' '\\n' < /proc/42/environ | grep -o '^[^=]*=[^=]*'",   # keeps the start of the value
 ]
 PASSED = [
     "tr '\\0' '\\n' < /proc/1234/environ | cut -d= -f1",
@@ -90,6 +92,12 @@ class TestEnvironNamesGate(unittest.TestCase):
         self.assertEqual(self.last_stat()["result"], "warn")
         ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("cut -d= -f1", ctx)
+
+    def test_internal_exception_is_journaled_fail_open(self):
+        """tool_input as a non-empty list raises inside main(): exit 0 AND a fail-open line in the journal."""
+        r = run_hook(json.dumps({"tool_name": "Bash", "tool_input": ["x"]}), self.env)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.last_stat()["result"], "fail-open")
 
     def test_kill_switch(self):
         env = dict(self.env, HARNESS_ENVIRON_NAMES_GATE_DISABLE="1")

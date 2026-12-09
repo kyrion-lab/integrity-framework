@@ -134,7 +134,7 @@ def main() -> int:
         "reproducible: it looks like a measurement and is not one. "
         "Instead: write a .sh that runs the trial and WRITES ITS VERDICT TO A "
         "FILE, launch it, then read the file. To just read a process's "
-        "environment, `tr '\\0' '\\n' < /proc/<pid>/environ`. "
+        "environment, `tr '\\0' '\\n' < /proc/<pid>/environ | cut -d= -f1` (names only). "
         "Session kill-switch: HARNESS_HOME_PREFIX_GATE_DISABLE=1\n"
     )
     return 2

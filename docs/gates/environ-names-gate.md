@@ -30,7 +30,7 @@ journals `warn` and injects a one-line reminder through `additionalContext`.
 
 ## Founding incident
 
-An agent needed to know whether one variable was set in a running service.
+On 2026-10-05, an agent needed to know whether one variable was set in a running service.
 It printed the whole environment of the process with
 `tr '\0' '\n' < /proc/<pid>/environ`. A host token was in that environment: it
 landed in clear in the tool output, hence in the transcript and the logs.

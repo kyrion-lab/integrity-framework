@@ -55,6 +55,17 @@ class TestPgrepSelfGate(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "", ""), cmd)
         self.assertEqual(run('pgrep -f "$UNKNOWN"').returncode, 2)
 
+    def test_long_option_value_is_never_the_pattern(self):
+        self.assertEqual(repaired("pgrep -f tools/bench --euid alice"), "pgrep -f '[t]ools/bench' --euid alice")
+        self.assertEqual(repaired("pgrep -f tools/bench --uid $USER"), "pgrep -f '[t]ools/bench' --uid $USER")
+        self.assertEqual(repaired("pgrep --euid alice -f tools/bench"), "pgrep --euid alice -f '[t]ools/bench'")
+        self.assertEqual(repaired("pgrep -f tools/bench --uid=alice"), "pgrep -f '[t]ools/bench' --uid=alice")
+
+    def test_computed_value_that_may_echo_the_text_is_refused(self):
+        """`P=$(printf tools/bench)`: the value is derived from the command text, pgrep finds itself."""
+        for cmd in ('P=$(printf tools/bench)\npgrep -f "$P"', 'P=`echo tools/bench`\npgrep -f "$P"'):
+            self.assertEqual(run(cmd).returncode, 2, cmd)
+
     def test_final_dollar_is_an_end_anchor(self):
         """`bench$` ends with an anchor, not a variable: the text `bench$'` of the line does not match it."""
         r = run("while pgrep -f 'tools/bench$'; do sleep 1; done")

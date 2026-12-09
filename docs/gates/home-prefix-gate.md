@@ -53,7 +53,7 @@ false result that wears the clothes of a measurement.
 - To test something under a different `HOME`: write a script that runs the
   trial and writes its verdict to a file on disk, launch it, then read the
   file. The result no longer crosses the broken capture path.
-- To read a process's environment: `tr '\0' '\n' < /proc/<pid>/environ`.
+- To read a process's environment (names only, which environ-names-gate lets through): `tr '\0' '\n' < /proc/<pid>/environ | cut -d= -f1`.
 - Session kill-switch (deliberate, logged as `skip-disabled`):
   `HARNESS_HOME_PREFIX_GATE_DISABLE=1`.
 
