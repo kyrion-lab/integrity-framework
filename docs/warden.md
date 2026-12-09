@@ -13,7 +13,7 @@ hook never saw (a script, another tool) still hits the wall.
 (`#` comments). `--ports` sets the allowed TCP ports (default `443,80`). To load: `--apply --yes`, as root, with
 `nft` on PATH. To remove: `nft delete table inet warden`.
 
-Always allowed: loopback, established/related replies, the `--dns` resolvers on port 53. The rule that drops
+Always allowed: loopback, replies on connections opened from outside (`ct direction reply`), the `--dns` resolvers on port 53. The rule that drops
 logs with the prefix `warden: ` (5 per minute). An empty allow list is refused: it would cut every connection.
 Every address is validated as an IP or CIDR before it reaches the ruleset.
 
@@ -24,4 +24,6 @@ Every address is validated as an IP or CIDR before it reaches the ruleset.
 - nftables only (no iptables output). Input and forward are not touched.
 - A destination you list is trusted on every allowed port, for everything the agent sends there.
 - Loading the rules over SSH on a remote machine without listing your own admin address can cut your session
-  for NEW outbound connections; the established-connection rule keeps the current one.
+  for NEW outbound connections; replies on your inbound SSH session keep flowing.
+- A connection this machine opened before the rules were loaded is dropped too (only inbound replies pass).
+- `--ports` needs at least one port.

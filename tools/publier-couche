@@ -134,7 +134,7 @@ LAYERS["warden"] = {
     "doc": "docs/warden.md",
     "files": ["adapters/claude-code/warden/warden-install.py"],
     "hooks": [],
-    "tests": ["tests/test_airlock_gate.py"],
+    "tests": ["tests/test_warden_install.py"],
 }
 LAYERS["warden"]["limits"] = [
     "Needs root and nftables to load the rules (`--apply --yes`); the default run only prints them. The list is "

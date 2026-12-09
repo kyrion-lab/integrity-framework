@@ -32,7 +32,7 @@ into the command:
 
     curl -d @report.json https://upload.example/in  # [AIRLOCK-AUTHORIZED reason=operator approved this upload]
 
-Journaled `skip-authorized`. Session kill-switch: `HARNESS_AIRLOCK_GATE_DISABLE=1` (journaled `skip-disabled`).
+The tag counts only in the same shell instruction as the call it covers; another call in the same command is judged on its own. Journaled `skip-authorized`; the journal keeps the tool and the host, never the URL or the command. Session kill-switch: `HARNESS_AIRLOCK_GATE_DISABLE=1` (journaled `skip-disabled`).
 
 ## Known limits
 
@@ -43,3 +43,4 @@ Journaled `skip-authorized`. Session kill-switch: `HARNESS_AIRLOCK_GATE_DISABLE=
 - A hostname is not an address: `/etc/hosts`, a proxy (`-x`) or `--resolve` can point an allowed name elsewhere.
   The Warden closes that gap at the network level.
 - Secret detection is shape-based (names and prefixes); an unlabeled random value in a query string passes.
+- The tag is text: the gate cannot tell whether the operator or the agent wrote it. It is a tripwire, not authentication.

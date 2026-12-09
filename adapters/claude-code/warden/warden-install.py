@@ -9,7 +9,7 @@ tool only prints, it never runs nft and never reads the firewall.
     warden-install.py --allow-file warden-allow.txt          # one IP or CIDR per line, # comments
     warden-install.py --allow ... --apply --yes               # root only; loads the ruleset with `nft -f -`
 
-Allowed always: loopback, established/related replies, the DNS resolvers named
+Allowed always: loopback, replies on connections opened from outside (`ct direction reply`), the DNS resolvers named
 by --dns (udp/tcp 53), and the destinations of the allow list on --ports
 (default 443,80). Everything else leaving the machine is logged (prefix
 "warden: ") and dropped. Remove it with `nft delete table inet warden`.
@@ -18,8 +18,9 @@ Limits, said out loud: the list is IP addresses, not names (a name behind a
 CDN changes address; resolve and re-run). Only IP traffic leaves through this
 table; a container with its own network namespace needs the rules in its own
 namespace. The default policy of the table is accept for input and forward,
-the tool never touches them. Locking out your own SSH reply is avoided by the
-established/related rule; a NEW outbound connection you did not list is dropped.
+the tool never touches them. Your SSH session's replies keep flowing (reply direction); every connection
+THIS machine opens to an address you did not list is dropped, including one that was already open when the
+rules were loaded.
 """
 import argparse
 import ipaddress
@@ -47,7 +48,7 @@ def build(allow, dns, ports):
     lines = ["table inet warden {", "  chain egress {",
              "    type filter hook output priority 0; policy accept;",
              "    oifname \"lo\" accept",
-             "    ct state established,related accept"]
+             "    ct state established,related ct direction reply accept"]
     for fam, ips in (("ip", dns4), ("ip6", dns6)):
         if ips:
             lines.append("    %s daddr { %s } meta l4proto { udp, tcp } th dport 53 accept" % (fam, ", ".join(ips)))
@@ -75,8 +76,8 @@ def main(argv=None):
         allow = [parse_dest(x) for x in raw]
         dns = [parse_dest(x) for x in split(a.dns)]
         ports = [int(p) for p in split([a.ports])]
-        if not all(0 < p < 65536 for p in ports):
-            raise ValueError("port out of range")
+        if not ports or not all(0 < p < 65536 for p in ports):
+            raise ValueError("ports: give at least one, each between 1 and 65535")
     except ValueError as e:
         print("warden-install: %s" % e, file=sys.stderr)
         return 2

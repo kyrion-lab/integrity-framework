@@ -22,13 +22,15 @@ not leaving), and every request to an allowed host.
 
 Allow list: HARNESS_AIRLOCK_ALLOW, comma separated. `example.com` allows the
 host and its subdomains. Loopback (localhost, 127.0.0.1, ::1) is always allowed.
-Escape hatch for the human, in the command itself:
+Escape hatch, in the same shell instruction as the call it covers (not in another
+instruction of the same command):
     [AIRLOCK-AUTHORIZED reason=<text with no closing bracket>]
 Disarm (one session): HARNESS_AIRLOCK_GATE_DISABLE=1
 
 Limits, said out loud: the command is read as a plain shell line; a request
 hidden in `bash -c '...'`, `eval`, a script file or another tool (python
-requests, nc, scp, git push) is not seen. Only hosts are checked, not paths.
+requests, nc, scp, git push) is not seen. Only hosts are checked, not paths. The marker is text: the gate cannot tell
+who typed it, so it is a tripwire for the operator's attention, not authentication.
 """
 import json
 import os
@@ -210,7 +212,7 @@ def main():
         url = str(ti.get("url") or "")
         why = check_url(url, False, allow, "WebFetch")
         if why:
-            gate_stat(HOOK, "block", tool="WebFetch", url=url[:120])
+            gate_stat(HOOK, "block", tool="WebFetch", host=host_of(url) or "?")
             return refuse("WebFetch", why, url)
         gate_stat(HOOK, "pass", tool="WebFetch")
         return 0
@@ -220,7 +222,7 @@ def main():
     cmd = str(ti.get("command") or "")
     segs = segments(cmd)
     if segs is None:
-        gate_stat(HOOK, "fail-open", reason="unparsable", command=cmd[:120])
+        gate_stat(HOOK, "fail-open", reason="unparsable")
         return 0
     for seg in segs:
         call = net_call(seg)
@@ -231,10 +233,10 @@ def main():
             why = check_url(url, sends, allow, name)
             if not why:
                 continue
-            if AUTH_RE.search(cmd):
-                gate_stat(HOOK, "skip-authorized", command=cmd[:120])
-                return 0
-            gate_stat(HOOK, "block", tool=name, command=cmd[:120])
+            if AUTH_RE.search(" ".join(seg)):
+                gate_stat(HOOK, "skip-authorized", tool=name, host=host_of(url) or "?")
+                break
+            gate_stat(HOOK, "block", tool=name, host=host_of(url) or "?")
             return refuse(name, why, url)
     gate_stat(HOOK, "pass")
     return 0
