@@ -5,7 +5,7 @@ choose**, every night, and proves the copies come back.
 
 ## Use
 
-    python3 adapters/claude-code/restore/restore.py install --repo /mnt/disk/borg --paths ~/work,~/notes --init
+    python3 adapters/claude-code/restore/restore.py install --repo /mnt/disk/borg --paths '~/work,~/notes' --init
     python3 adapters/claude-code/restore/restore.py backup
     python3 adapters/claude-code/restore/restore.py verify
 
@@ -18,9 +18,12 @@ the repository (`--encryption repokey` by default: set `$BORG_PASSPHRASE`; `--en
 `verify` restores the latest archive into a throwaway directory, compares every file with the source by
 sha256, removes the directory, and exits 0 (identical), 1 (differences listed) or 2 (could not run).
 
+Quote `--paths` as shown: the tool expands `~` itself, while an unquoted `~/work,~/notes` is expanded by the
+shell for the first `~` only. A local `--repo` may be relative: it is stored as an absolute path.
+
 ## Known limits
 
-- Needs `borg` on PATH. The tests that run it skip when it is absent, and then the round trip is not measured.
+- Needs `borg` on PATH. Without it the layer's tests fail on purpose (a restore layer whose round trip was never run is not a pass), so the layer is not installed.
 - `verify` compares the archive with the source as it is NOW. A file edited since the last backup shows as a
   difference: run it right after a backup, or read the list as "changed since".
 - The passphrase is never written by the tool. For the timer, give the unit your own `EnvironmentFile=` with

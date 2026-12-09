@@ -248,7 +248,7 @@ LAYERS["restore"] = {
     "files": ["adapters/claude-code/restore/restore.py"],
     "hooks": [],
     "tests": ["tests/test_restore.py"],
-    "limits": ["Needs `borg` on PATH; the round-trip tests skip without it. The units are written to "
+    "limits": ["Needs `borg` on PATH; without it the tests fail (the round trip would not have run), so the layer is not installed. The units are written to "
                "`~/.config/systemd/user` and never enabled: you run the printed `systemctl --user enable` line. "
                "The tool is installed at `~/.claude/integrity/restore/adapters/claude-code/restore/restore.py`."],
 }

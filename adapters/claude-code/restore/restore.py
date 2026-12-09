@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Restore (layer 20): a nightly borg backup to a repository YOU choose, and a test that proves it restores.
 
-    restore.py install --repo /mnt/disk/borg --paths ~/work,~/notes [--init] [--units-dir DIR] [--config FILE]
+    restore.py install --repo /mnt/disk/borg --paths '~/work,~/notes' [--init] [--units-dir DIR] [--config FILE]
     restore.py backup  [--config FILE]
     restore.py verify  [--config FILE]
 
@@ -22,6 +22,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,19 @@ WantedBy=timers.target
 """
 
 
+def sd_quote(s):
+    """One systemd command-line word: double-quoted, with backslash, quote, % and $ escaped."""
+    return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+
+
+def norm_repo(repo):
+    """A local repository path becomes absolute (borg runs from other directories); ssh://, user@host:path and
+    host:path are left alone."""
+    if "://" in repo or re.match(r"^[^/]*:", repo):
+        return repo
+    return os.path.abspath(os.path.expanduser(repo))
+
+
 def die(msg, rc=2):
     sys.stderr.write("restore: %s\n" % msg)
     sys.exit(rc)
@@ -68,6 +82,7 @@ def load(config):
         with open(config, encoding="utf-8") as f:
             cfg = json.load(f)
         assert cfg["repo"] and cfg["paths"]
+        cfg["repo"] = norm_repo(cfg["repo"])
         return cfg
     except (OSError, ValueError, KeyError, AssertionError):
         die("no usable config at %s (run `install` first)" % config)
@@ -88,11 +103,13 @@ def cmd_install(a):
         r = borg("init", "--encryption=" + a.encryption, repo)
         if r.returncode != 0:
             die("borg init failed: %s" % r.stderr.strip()[-300:])
+    a.config = os.path.abspath(a.config)
     os.makedirs(os.path.dirname(a.config), exist_ok=True)
     with open(a.config, "w", encoding="utf-8") as f:
-        json.dump({"repo": repo, "paths": paths}, f, indent=2)
+        json.dump({"repo": norm_repo(repo), "paths": paths}, f, indent=2)
     os.makedirs(a.units_dir, exist_ok=True)
-    unit = {"python": sys.executable, "script": os.path.abspath(__file__), "config": a.config}
+    unit = {"python": sd_quote(sys.executable), "script": sd_quote(os.path.abspath(__file__)),
+            "config": sd_quote(a.config)}
     with open(os.path.join(a.units_dir, "restore-backup.service"), "w", encoding="utf-8") as f:
         f.write(SERVICE.format(**unit))
     with open(os.path.join(a.units_dir, "restore-backup.timer"), "w", encoding="utf-8") as f:
@@ -142,7 +159,11 @@ def cmd_verify(a):
         bad = []
         for src in cfg["paths"]:
             got = os.path.join(scratch, src.lstrip("/"))
+            if not os.path.isdir(src):
+                die("source folder is missing, nothing to compare: %s" % src)
             want, have = tree(src), (tree(got) if os.path.isdir(got) else {})
+            if not want and not have:
+                die("no regular file under %s in the source or in the archive, nothing compared" % src)
             for rel in sorted(set(want) | set(have)):
                 if want.get(rel) != have.get(rel):
                     bad.append(os.path.join(src, rel))
