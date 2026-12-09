@@ -154,6 +154,29 @@ class TestInstallSupplyGate(unittest.TestCase):
         self.passed("cargo install serde --features derive --bin tool")
         self.refused("npm install ghost-pkg --tag next")
 
+    def test_pip_direct_reference_passes_even_when_strict(self):
+        pin = {"HARNESS_INSTALL_REQUIRE_PIN": "1"}
+        self.passed("pip install 'requests @ https://example.com/requests.whl'")
+        self.passed("pip install 'ghost-pkg @ https://example.com/g.whl'")
+        self.passed("pip install 'requests @ https://example.com/requests.whl'", extra=pin)
+        self.refused("pip install ghost-pkg 'requests @ https://example.com/r.whl'")
+
+    def test_strict_refuses_ranges(self):
+        pin = {"HARNESS_INSTALL_REQUIRE_PIN": "1"}
+        self.refused("pip install 'requests==2.*'", extra=pin)
+        self.refused("pip install 'requests>=2,<3'", extra=pin)
+        self.refused("cargo install serde --version '^1.0'", extra=pin)
+        self.refused("cargo install serde --version '>=1.0.0'", extra=pin)
+        self.refused("npm install left-pad@^1.3.0", extra=pin)
+        self.passed("pip install requests==2.31.0", extra=pin)
+        self.passed("cargo install serde --version =1.0.0", extra=pin)
+
+    def test_package_limit_does_not_skip_pin_check(self):
+        pin = {"HARNESS_INSTALL_REQUIRE_PIN": "1"}
+        pkgs = " ".join("left-pad@1.3.0" for _ in range(9))
+        self.passed("npm install " + pkgs, extra=pin)
+        self.refused("npm install " + pkgs + " left-pad", extra=pin)
+
     def test_garbage_stdin_fails_open(self):
         e = dict(os.environ, **self.env)
         r = subprocess.run([sys.executable, str(HOOK)], input="not json", capture_output=True, text=True, env=e)

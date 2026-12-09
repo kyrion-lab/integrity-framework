@@ -98,9 +98,18 @@ def packages(line):
         kind = "npm" if head[0] in ("npm", "pnpm", "yarn", "bun") else "cargo" if head[0] == "cargo" else "pip"
         if re.search(r"--registry|--index-url|--extra-index-url|--git\b|\s-i\s", rest):
             continue  # a registry or source the command names itself: not judged against the public one
-        has_version_flag = bool(re.search(r"--vers(?:ion)?\b", rest))
+        flat = rest.replace('"', "").replace("'", "")
+        vm = re.search(r"--vers(?:ion)?(?:=|\s+)(\S+)", flat)
+        has_version_flag = bool(vm) and re.fullmatch(r"=?\d+\.\d+\.\d+[\w.+-]*", vm.group(1)) is not None
+        words = flat.split()
+        if kind == "pip":  # `name @ URL` is a direct reference: a URL, not judged
+            direct = re.findall(r"(?:^|\s)(\S+)\s+@\s+\S+", rest.replace('"', "").replace("'", ""))
+            words = [w for w in words if w != "@"]
+            for d in direct:
+                words = [w for w in words if w != d] if d in words else words
+            words = [w for w in words if not re.match(r"[\w+.-]+://", w)]
         skip = False
-        for word in rest.replace('"', "").replace("'", "").split():
+        for word in words:
             if skip:
                 skip = False
             elif word in VALUE_FLAGS:
@@ -115,10 +124,10 @@ def packages(line):
                 out.append((kind, name, pinned))
             elif kind == "cargo":
                 name = word.split("@")[0]
-                out.append((kind, name, has_version_flag or bool(re.search(r"@=?\d+\.\d+\.\d+", word))))
+                out.append((kind, name, has_version_flag or bool(re.search(r"@=?\d+\.\d+\.\d+[\w.+-]*$", word))))
             else:
                 name = re.split(r"[=<>!~\[;]", word)[0]
-                out.append((kind, name, "==" in word))
+                out.append((kind, name, re.search(r"===?[\w.!+-]+$", word) is not None and "*" not in word))
     return out
 
 
@@ -152,9 +161,11 @@ def detect(cmd):
     if len(found) > MAX_PACKAGES:
         gate_stat(HOOK, "partial", packages=len(found), checked=MAX_PACKAGES)
     require_pin = os.environ.get("HARNESS_INSTALL_REQUIRE_PIN") == "1"
+    if require_pin:  # no network needed: the limit never applies here
+        for kind, name, pinned in found:
+            if not pinned:
+                return "unpinned package", "%s (%s) has no exact version" % (name, kind)
     for kind, name, pinned in found[:MAX_PACKAGES]:
-        if require_pin and not pinned:
-            return "unpinned package", "%s (%s) has no exact version" % (name, kind)
         if unknown(kind, name):
             return "unknown package", "%s (%s) does not exist in the registry" % (name, kind)
     return None
