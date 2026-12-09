@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""PreToolUse gate on Bash: blocks any command prefixed with a HOME= assignment.
+"""PreToolUse gate on Bash: OBSERVES (by default) any command prefixed with a HOME= assignment.
+
+MODE: observe by default (exit 0, journaled `observe`). Re-measured on Claude
+Code 2.1.316: `HOME=/tmp/probe python3 -c 'print("PROBE")'` returns PROBE and
+the program runs (its file is written), so the premise below is FALSE on that
+version and a block would only cost legitimate work. On a host where the
+capture does break, set HARNESS_HOME_PREFIX_GATE_BLOCK=1 to block (exit 2).
+
+Original premise, measured on an earlier version:
 
 WHY (production post-mortem): inside the Bash tool, reassigning HOME as a
 command prefix makes the output DISAPPEAR while exit stays 0, with no error
@@ -21,9 +29,10 @@ WORKAROUND to hand the agent: go through a script that writes its verdict to
 DISK, then read the file — the output no longer crosses the broken capture
 path.
 
-ZERO possible false positives: the construct NEVER works in this tool, so
-blocking it costs no legitimate usage.
+On a host where that premise holds, the construct never works, so blocking it
+costs no legitimate usage; where it does not hold (2.1.316), it would.
 
+Block mode: HARNESS_HOME_PREFIX_GATE_BLOCK=1
 Disarm (one session): HARNESS_HOME_PREFIX_GATE_DISABLE=1
 """
 import json
@@ -112,6 +121,10 @@ def main() -> int:
     cmd = (data.get("tool_input") or {}).get("command") or ""
     if not dangerous_command(cmd):
         gate_stat("home-prefix", "pass")
+        return 0
+    if os.environ.get("HARNESS_HOME_PREFIX_GATE_BLOCK") != "1":
+        # observe: the premise was measured false on Claude Code 2.1.316 (the output comes back)
+        gate_stat("home-prefix", "observe", cmd=cmd[:120])
         return 0
     gate_stat("home-prefix", "block", cmd=cmd[:120])
     sys.stderr.write(
