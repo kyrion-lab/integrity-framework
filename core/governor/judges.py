@@ -98,7 +98,7 @@ PROPOSAL TO JUDGE:
 
 def timeout_s() -> int:
     raw = (os.environ.get("HARNESS_GOVERNOR_TIMEOUT") or "").strip()
-    return int(raw) if raw.isdigit() and int(raw) > 0 else TIMEOUT_DEFAULT
+    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else TIMEOUT_DEFAULT
 
 
 def extract_json(text: str):
@@ -109,18 +109,11 @@ def extract_json(text: str):
     start = text.find("{")
     if start < 0:
         return None
-    depth = 0
-    for i in range(start, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                try:
-                    return json.loads(text[start:i + 1])
-                except ValueError:
-                    return None
-    return None
+    try:
+        # raw_decode reads strings properly: a `}` inside a reason is data.
+        return json.JSONDecoder().raw_decode(text[start:])[0]
+    except ValueError:
+        return None
 
 
 def normalize(raw):
@@ -246,7 +239,8 @@ def extract_content(data):
                 return first["text"]
     blocks = data.get("content")
     if isinstance(blocks, list):
-        return "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict))
+        return "\n".join(b["text"] for b in blocks
+                         if isinstance(b, dict) and isinstance(b.get("text"), str))
     if isinstance(blocks, str):
         return blocks
     for key in ("output_text", "response", "result"):
@@ -276,6 +270,8 @@ def judge_http(text: str):
     model = (os.environ.get("HARNESS_JUDGE2_MODEL") or "").strip()
     if not model:
         return None, "no-model-configured"
+    if model == (os.environ.get("HARNESS_JUDGE1_MODEL") or "").strip():
+        return None, "same-model-as-judge-1"     # two votes of one model are one vote
     key, why = api_key()
     if why:
         return None, why

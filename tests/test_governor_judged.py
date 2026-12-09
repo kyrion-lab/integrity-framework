@@ -117,7 +117,7 @@ class JudgesTests(unittest.TestCase):
     def test_same_model_refused(self):
         saved = dict(os.environ)
         os.environ.update({"HARNESS_JUDGE1_MODEL": "m1", "HARNESS_JUDGE2_MODEL": "m1",
-                           "HARNESS_JUDGE2_ENDPOINT": "http://127.0.0.1:9/v1"})
+                           "HARNESS_JUDGE2_URL": "http://127.0.0.1:9/v1"})
         os.environ.pop("HARNESS_GOVERNOR_FAKE_JUDGE2", None)
         try:
             v, why = self.j.judge_http("x")

@@ -30,6 +30,11 @@ import re
 import sys
 from datetime import date, datetime, timedelta
 
+try:
+    import fcntl
+except ImportError:          # non-POSIX: no lock, same behaviour as before
+    fcntl = None
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, os.pardir, "common"))
 
@@ -64,7 +69,8 @@ def int_env(name: str, default: int) -> int:
     """Positive integer from the environment; anything else is ignored, so a
     typo cannot silently widen a window or disarm a threshold."""
     raw = (os.environ.get(name) or "").strip()
-    return int(raw) if raw.isdigit() and int(raw) > 0 else default
+    # str.isdigit() accepts characters int() rejects (superscripts): ASCII only
+    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else default
 
 
 def now_iso() -> str:
@@ -110,7 +116,7 @@ def read_journal(since: str = "", until: str = "", results=None):
 
 def ledger_append(title: str, status: str, reference: str,
                   kind: str = "gate-proposal") -> str:
-    """One line per governance decision, appended. Returns the assigned id.
+    """One line per governance decision, appended. Returns the assigned id, or "" when the line could not be written.
 
     The id is `<day>-NN`, NN being the next free number of the day, so two runs
     on the same day never collide. Every field a human decision will need later
@@ -118,23 +124,27 @@ def ledger_append(title: str, status: str, reference: str,
     to be re-shaped later is an entry nobody updates.
     """
     day = date.today().isoformat()
-    seen = 0
+    path = os.path.abspath(LEDGER)
     try:
-        with open(LEDGER, encoding="utf-8") as fh:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # One lock around read-max + append: two concurrent runs cannot draw
+        # the same id. A failed write returns "" so no caller announces an
+        # entry that does not exist.
+        with open(path, "a+", encoding="utf-8") as fh:
+            if fcntl:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+            fh.seek(0)
+            seen = 0
             for line in fh:
-                found = re.search(r'"id": "%s-(\d+)"' % day, line)
+                found = re.search(r'"id"\s*:\s*"%s-(\d+)"' % day, line)
                 if found:
                     seen = max(seen, int(found.group(1)))
-    except OSError:
-        pass
-    rec = {"id": "%s-%02d" % (day, seen + 1), "type": kind, "title": title,
-           "reference": reference, "date": day, "status": status,
-           "decided_by": "", "decided_on": "", "route": "governor",
-           "verified_on": "", "verified_proof": ""}
-    try:
-        os.makedirs(os.path.dirname(LEDGER), exist_ok=True)
-        with open(LEDGER, "a", encoding="utf-8") as fh:
+            rec = {"id": "%s-%02d" % (day, seen + 1), "type": kind, "title": title,
+                   "reference": reference, "date": day, "status": status,
+                   "decided_by": "", "decided_on": "", "route": "governor",
+                   "verified_on": "", "verified_proof": ""}
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            fh.flush()
     except OSError:
-        pass
+        return ""
     return rec["id"]
