@@ -172,6 +172,9 @@ GATES = {
                             "the truth (false success, false failure).", []),
     "workflow": ("PreToolUse", "Workflow", "Checks a `Workflow` script before it runs: no deterministic job "
                  "handed to sub-agents, no unbounded fan-out.", []),
+    # layer 2, Shell Truth (brief 140)
+    "environ-names": ("PreToolUse", "Bash", "A read of /proc/<pid>/environ is reduced to the variable NAMES: "
+                      "the values (tokens, credentials) never reach the transcript.", []),
 }
 for _g, (_ev, _m, _what, _extra) in GATES.items():
     _doc = "docs/gates/%s-gate.md" % _g
