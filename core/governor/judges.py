@@ -62,6 +62,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 import tempfile
 import urllib.request
 from urllib.parse import urlsplit
@@ -288,8 +289,20 @@ def judge_http(text: str):
         headers["Authorization"] = "Bearer %s" % key
     try:
         req = urllib.request.Request(url, data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=timeout_s()) as rep:
-            data = json.loads(rep.read().decode("utf-8", "replace"))
+        limit = timeout_s()
+        deadline = time.monotonic() + limit
+        with urllib.request.urlopen(req, timeout=limit) as rep:
+            # The socket timeout is per operation: a body dripped byte by byte
+            # never trips it. One monotonic deadline bounds the WHOLE call.
+            chunks = []
+            while True:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("total deadline")
+                chunk = rep.read1(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            data = json.loads(b"".join(chunks).decode("utf-8", "replace"))
     except Exception:
         # Every failure lands here on purpose: unreachable host, refused key,
         # rate limit, malformed answer. All of them mean the same thing to the

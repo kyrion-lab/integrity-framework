@@ -79,7 +79,9 @@ is exactly the failure this whole module exists to prevent.
 
 The rule is symmetric. Judge 1 missing holds the proposal just as judge 2
 missing does; neither is the optional one. The test suite proves both
-directions, because a rule that only holds in the direction someone remembered
+directions (`test_t3_judge_two_unavailable_is_explicit_never_a_default_yes` and
+`test_t4_judge_one_unavailable_is_held_too_no_judge_is_optional`, in
+`tests/test_governor.py`), because a rule that only holds in the direction someone remembered
 to test is a rule that will fail in the other one.
 
 ## The trial: nothing is armed on an argument
@@ -104,7 +106,10 @@ that caught nothing in a week, or caught the wrong things, is discarded at zero
 cost: it never refused a single legitimate action.
 
 This is also what makes the whole pipeline reversible. Every step before arming
-is a file, and files are deleted without consequence.
+is a file, and files can be deleted. One exception: deleting the trial file
+while the gate is still wired makes the next detection exit 2 (the example
+above tests `os.path.exists`), so a WIRED GATE ARMS the moment its trial file
+disappears. Unwire the gate before deleting the file.
 
 ## The audit: by exception, not by inventory
 
