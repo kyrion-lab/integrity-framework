@@ -105,6 +105,15 @@
         ]
       },
       {
+        "matcher": "Bash|Read|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/secret-plaintext-gate.py"
+          }
+        ]
+      },
+      {
         "matcher": "WebFetch",
         "hooks": [
           {
