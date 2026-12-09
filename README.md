@@ -333,8 +333,8 @@ bash install.sh --all               # then the layers, into ~/.claude
 ```
 
 The summary line of `--all` says what it did. With every tool present it reads
-`20 installed, 0 not built yet: `. Each missing dependency removes its layer from the count (`borg`: Restore, `ssh-keygen`: Approval); `--all` reports the rest installed and the failures, and exits with code 1. On failure, a `failed:` line follows the summary.
-Installing is not activating: Restore, Sentinel and Vault need steps by hand (see the layer table).
+`20 installed, 0 not built yet: `. A missing `borg` or `ssh-keygen` fails its layer (Restore, Approval): `--all` reports the rest installed and the failures, and exits with code 1. A missing `age`, `codex` or SkillSpector does not lower the count (see the layer table). On failure, a `failed:` line follows the summary.
+Installing is not activating: Restore, Sentinel, Vault, Loop Governor and Human Approval need steps by hand (see the layer table).
 To install one layer only, give its slug or its number ([The 20 layers](#the-20-layers)).
 
 Then [**docs/quickstart.md**](docs/quickstart.md): fifteen minutes from clone to
