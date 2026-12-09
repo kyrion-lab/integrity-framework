@@ -12,20 +12,21 @@ set -u
 SS=${SKILLSPECTOR:-$(command -v skillspector)}
 EXC=${SKILL_GUARD_EXCEPTIONS:-$(dirname "$(readlink -f "$0")")/skill-guard.exceptions}
 TODAY=${SKILL_GUARD_TODAY:-$(date +%F)}
-# Fingerprint: sha256 of the sorted "<sha256>  <relative path>" of every file (hidden and .pyc included), then of every entry
+# Fingerprint (names end in NUL, so a newline in a name cannot forge another entry; a link also counts the content of its target): sha256 of the sorted "<sha256>  <relative path>" of every file (hidden and .pyc included), then of every entry
 # below the folder as "<type> <octal mode> <path> -> <link target>": an added symlink, an added or removed empty folder and
 # a chmod all change it. Any unreadable file or folder makes it fail: the fingerprint is then "unreadable", which no
 # exception can match.
 fingerprint() (
   set -o pipefail; cd -- "$1" || exit 1
   { find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum -- &&
-    find . -mindepth 1 -printf '%y %m %p -> %l\n' | LC_ALL=C sort; } | sha256sum | cut -c1-64
+    find . -type l -print0 | LC_ALL=C sort -z | xargs -0r sha256sum -- &&
+    find . -mindepth 1 -printf '%y %m %p -> %l\0' | LC_ALL=C sort -z | tr '\0' '\n' | od -An -c; } | sha256sum | cut -c1-64
 )
 
 [ $# -eq 1 ] || { echo "usage: skill-guard.sh <skill-dir | plugin@marketplace>" >&2; exit 2; }
 # shortcut: a plugin whose source is remote (url, git-subdir, github, npm, command) is refused, not fetched; fetch it at its
 # pinned sha and scan that folder, or fetch it here once remote plugins are the ones we install.
-if [ ! -e "$1" ] && [[ "$1" =~ ^([^/@]+)@([^/@]+)$ ]]; then
+if [[ "$1" =~ ^([^/@]+)@([^/@]+)$ ]]; then
   dir=$(python3 -I -c '
 import json, os, sys
 name, market, known = sys.argv[1:]
@@ -48,11 +49,11 @@ print(os.path.join(loc, src))' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${CLAU
     { echo "REFUSED $1: $dir" >&2; exit 1; }
   set -- "$dir"
 fi
-target=$(readlink -f -- "$1")
+target=$(readlink -f -- "$1"; printf x); target=${target%x}; target=${target%$'\n'}
 [ -d "$target" ] || { echo "REFUSED $1: not a directory" >&2; exit 1; }
 [ -x "$SS" ] || { echo "REFUSED $target: SkillSpector not found (${SS:-not in PATH})" >&2; exit 1; }
 
-out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+out=$(mktemp -d) || { echo "REFUSED $target: no temporary folder" >&2; exit 1; }; trap 'rm -rf "$out"' EXIT
 # Nothing leaves the machine: with a network, SkillSpector sends declared dependencies to api.osv.dev (--no-llm only stops
 # the model calls), so the scan runs in a namespace without network wherever the kernel allows one.
 nonet=(unshare -rn)
@@ -62,7 +63,7 @@ verdict=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["r
 if [ "$rc" -gt 1 ] || [ -z "$verdict" ]; then
   echo "REFUSED $target: SkillSpector error (rc $rc)" >&2; tail -n 5 "$out/log" >&2; exit 1
 fi
-if [ "${verdict%% *}" = SAFE ]; then echo "SAFE $target ($verdict)"; exit 0; fi
+if [[ "$verdict" =~ ^SAFE\ [0-9.]+$ ]]; then echo "SAFE $target ($verdict)"; exit 0; fi
 
 fp=$(fingerprint "$target") || fp=unreadable
 LINE_RE='^(.*[^ ]) +([0-9a-f]{64}) +([0-9]{4}-[0-9]{2}-[0-9]{2})( +(.*))?$'
@@ -75,6 +76,7 @@ if [ -f "$EXC" ]; then
     path=${BASH_REMATCH[1]} hash=${BASH_REMATCH[2]} exp=${BASH_REMATCH[3]} reason=${BASH_REMATCH[5]}
     [ "$(readlink -f -- "$path")" = "$target" ] || continue
     [ "$hash" = "$fp" ] || { echo "exception for $target does not match its fingerprint (exception $hash, folder $fp)" >&2; continue; }
+    [ "$(date -d "$exp" +%F 2>/dev/null)" = "$exp" ] || { echo "exception for $target ignored: $exp is not a date" >&2; continue; }
     if [[ "$exp" < "$TODAY" ]]; then echo "exception expired on $exp for $target" >&2; continue; fi
     echo "PASSED BY EXCEPTION $target ($verdict) until $exp: $reason"; exit 0
   done < "$EXC"
