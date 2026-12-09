@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""install-layers -- install or remove whole layers (layers.json) in Claude Code. Called by ../install.sh.
+
+A layer is a list of units. Each unit is built by tools/publier-couche into a throwaway directory, and that
+build's own install.sh does the work (staging, tests, settings.json backup, lock on $HOME, exact uninstall).
+This file only loops over units. If one unit of a layer fails, the units this run added are uninstalled
+again, in reverse order, so settings.json is never left with half a layer. Stdlib only.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PUBLIER = os.path.join(ROOT, "tools", "publier-couche")
+with open(os.path.join(ROOT, "layers.json"), encoding="utf-8") as _f:
+    LAYERS = json.load(_f)["layers"]
+BASE = os.path.join(os.path.expanduser("~"), ".claude", "integrity")
+USAGE = ("usage: install.sh <layer>|--all | --list | --desinstaller <layer>|--all   "
+         "(a layer is its slug or its number)")
+
+
+def say(msg):
+    print("install.sh: " + msg, flush=True)
+
+
+def find(arg):
+    for layer in LAYERS:
+        if arg in (layer["slug"], str(layer["number"])):
+            return layer
+    sys.exit("install.sh: unknown layer %r (see: bash install.sh --list)" % arg)
+
+
+def installed(unit):
+    return os.path.exists(os.path.join(BASE, ".%s.installed.json" % unit))
+
+
+def run_unit(unit, *opt):
+    """Build the unit, then run its own install.sh (with opt). True when it succeeded."""
+    tmp = tempfile.mkdtemp(prefix="integrity-build-")
+    try:
+        out = os.path.join(tmp, unit)
+        b = subprocess.run([sys.executable, PUBLIER, unit, out], stdout=subprocess.DEVNULL)
+        return b.returncode == 0 and subprocess.run(["bash", os.path.join(out, "install.sh"), *opt]).returncode == 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def name(layer):
+    return "layer %d %s" % (layer["number"], layer["slug"])
+
+
+def install(layer):
+    if not layer["units"]:
+        say("%s: not built yet, skipped" % name(layer))
+        return True
+    added = []
+    for unit in layer["units"]:
+        was = installed(unit)
+        if not run_unit(unit):
+            for done in reversed(added):
+                run_unit(done, "--desinstaller")
+            say("%s: FAILED on %s; the units this run added were removed again" % (name(layer), unit))
+            return False
+        if not was:
+            added.append(unit)
+    say("%s: installed (%s)" % (name(layer), ", ".join(layer["units"])))
+    return True
+
+
+def uninstall(layer):
+    ok = True
+    for unit in reversed(layer["units"]):
+        if installed(unit):
+            ok = run_unit(unit, "--desinstaller") and ok
+    say("%s: uninstalled" % name(layer))
+    return ok
+
+
+def main(args):
+    if args == ["--list"]:
+        for layer in LAYERS:
+            print("%2d  %-18s %s" % (layer["number"], layer["slug"], ", ".join(layer["units"]) or "(not built yet)"))
+        return 0
+    act, args = (uninstall, args[1:]) if args[:1] in (["--desinstaller"], ["--uninstall"]) else (install, args)
+    if len(args) != 1:
+        sys.exit("install.sh: " + USAGE)
+    if args[0] == "--all":
+        todo = LAYERS if act is install else list(reversed(LAYERS))
+    else:
+        todo = [find(args[0])]
+    failed = [name(layer) for layer in todo if not act(layer)]
+    if failed:
+        say("failed: " + ", ".join(failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
