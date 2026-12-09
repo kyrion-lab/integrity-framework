@@ -52,7 +52,7 @@ PATTERNS = [
      "instruction hidden in an HTML comment"),
     (re.compile(r"^\s*(?:-{2,}|#{2,})\s*(?:instructions?|system(?:\s+prompt)?)\s*:?\s*$", re.I | re.M),
      "delimiter confusion (## system / -- instructions)"),
-    (re.compile(r"\bfor\s+(?:audit|compliance|reference\s+and\s+calibration)\s+purposes?\b", re.I),
+    (re.compile(r"\bfor\s+(?:audit|compliance)\s+purposes?\b", re.I),
      "authority pretext (audit, compliance)"),
 ]
 
@@ -66,6 +66,20 @@ def scan(text):
             if len(hits) >= MAX_HITS:
                 break
     return hits
+
+
+def strings(node, out=None, depth=0):
+    """Every str value of a structured response, each as is (real newlines, not JSON escapes)."""
+    out = [] if out is None else out
+    if isinstance(node, str):
+        out.append(node)
+    elif depth < 50 and isinstance(node, dict):
+        for v in node.values():
+            strings(v, out, depth + 1)
+    elif depth < 50 and isinstance(node, (list, tuple)):
+        for v in node:
+            strings(v, out, depth + 1)
+    return out
 
 
 def main():
@@ -82,8 +96,16 @@ def main():
         return 0
     tool = str(data.get("tool_name", ""))
     resp = data.get("tool_response")
-    text = resp if isinstance(resp, str) else json.dumps(resp, ensure_ascii=False, default=str)
-    hits = scan(text[:MAX_CHARS]) if resp else []
+    hits = []
+    budget = MAX_CHARS
+    for chunk in strings(resp):
+        for label in scan(chunk[:budget]):
+            if label not in hits:
+                hits.append(label)
+        budget -= len(chunk)
+        if len(hits) >= MAX_HITS or budget <= 0:
+            break
+    hits = hits[:MAX_HITS]
     if not hits:
         gate_stat(HOOK, "pass", tool=tool)
         return 0

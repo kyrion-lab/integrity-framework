@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-695%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-698%20passing-brightgreen.svg)](tests/)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-informational.svg)](#why-there-is-no-install-step)
 
 [kyrion.ca](https://kyrion.ca) · [Quickstart](docs/quickstart.md) · [Install on Claude Code](docs/install-claude-code.md) ·
@@ -296,7 +296,7 @@ kind.
 ```bash
 git clone https://github.com/kyrion-lab/integrity-framework.git
 cd integrity-framework
-python3 -m pytest tests/ -q         # 695 tests, no outbound network, no install
+python3 -m pytest tests/ -q         # 698 tests, no outbound network, no install
 ```
 
 Then [**docs/quickstart.md**](docs/quickstart.md): fifteen minutes from clone to

@@ -67,6 +67,13 @@ class PublierCoucheInstall(unittest.TestCase):
     def left(self):
         return sorted(str(p.relative_to(self.home)) for p in self.home.rglob("*"))
 
+    def test_quarantine_install_wires_injection_scan_in_effective_settings(self):
+        self.install(Q)
+        s = json.loads((self.claude / "settings.json").read_text(encoding="utf-8"))
+        wired = [m["matcher"] for m in s["hooks"].get("PostToolUse", [])
+                 for h in m["hooks"] if "injection-scan.py" in h["command"]]
+        self.assertEqual(wired, ["WebFetch|WebSearch|mcp__.*"])
+
     def test_two_layers_installed_then_uninstalled_leave_no_claude(self):
         self.install(A)
         self.install(B)

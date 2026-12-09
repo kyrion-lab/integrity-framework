@@ -22,7 +22,7 @@ search hits) and looks for indirect prompt-injection signatures:
 - role-play combined with a bypass word (ignore, reveal, bypass, unrestricted);
 - an instruction-shaped word hidden in an HTML comment;
 - delimiter confusion: a line that is only `## system`, `-- instructions:` and the like;
-- authority pretexts: "for audit / compliance purposes".
+- authority pretexts: "for audit / compliance purposes".  (a bare "reference and calibration" is not a signature: no instruction behind it.)
 
 On a hit it prints a `hookSpecificOutput.additionalContext` warning naming up
 to three signatures and telling the agent to treat the content as data, never
