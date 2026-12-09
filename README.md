@@ -95,8 +95,8 @@ hooks directory is also a legitimate way to use this.
 
 [`layers.json`](layers.json) is the one list. A layer is a set of units. A unit is a
 gate hook or a module, built by `tools/publier-couche`. Each unit belongs to exactly
-one layer, and `tests/test_layers.py` checks it. `install.sh` reads this file and
-nothing else.
+one layer, and `tests/test_layers.py` checks it. `install.sh` reads this file, then
+builds each unit from the git repository (sources, tests, config examples).
 
 ```bash
 bash install.sh --list                      # the 20 layers and the units in each
@@ -130,11 +130,11 @@ layer will catch in your own sessions. How the installer works, and its limits:
 | 12. Skill Guard (`skill-guard`) | shipped | `skill-guard` | Installs a script that scans a skill or plugin with SkillSpector and refuses the dangerous ones. You call it before installing a skill; no hook intercepts installs. Needs SkillSpector. [Script](core/skill_guard/skill-guard.sh). |
 | 13. Scope Lock (`scope-lock`) | shipped | `gate-scope-write`, `gate-workflow`, `gate-isolated-llm-measure` | An agent writes only inside its own perimeter; a workflow script and a measured LLM run are checked before they start. [Gate doc](docs/gates/scope-write-gate.md). |
 | 14. Token Budget (`token-budget`) | shipped | `gate-subagent-ceiling`, `gate-relaunch-threshold`, `gate-plan-limit` | Past a context or usage threshold, nothing new is launched, so a reserve stays for the operator. [Gate doc](docs/gates/plan-limit-gate.md). |
-| 15. Sentinel (`sentinel`) | shipped | `sentinel`, `watch` | Looks for recent traces of each wired gate and reports the ones with none. A missing trace can also mean a gate that never fired; with no journal, the result is undetermined. A local panel over the journals. The install copies the module and its tests. You schedule the daily check yourself (timer or cron). [Doc](docs/sentinel.md). |
+| 15. Sentinel (`sentinel`) | shipped | `sentinel`, `watch` | Looks for recent traces of each wired gate whose script is resolved and present (exempted ones aside) and reports the ones with none. A missing trace can also mean a gate that never fired; with no journal, the result is undetermined. A local panel over the journals. The install copies the module and its tests. You schedule the daily check yourself (timer or cron). [Doc](docs/sentinel.md). |
 | 16. Self-Repair (`self-repair`) | shipped | `self-repair` | Detects a known failure, repairs it from a recipe, and proves the repair by running the check again. [Doc](docs/self-repair.md). |
-| 17. Loop Governor (`loop`) | shipped | `governor` | Audits the gates from their journals, and runs a proposed rule as a trial before anyone arms it. By hand: copy, adapt and enable the systemd units of the weekly audit ([launchers](docs/launchers.md)); configure the second judge, or proposals stay pending ([Doc](docs/governor.md)). |
-| 18. Human Approval (`human-approval`) | shipped | `gate-approval` | The Bash hook matches a list of patterns for production, money and destructive commands and asks for a signed human approval. Indirect calls escape it, and it lets a command through if the hook itself fails. The install adds the Bash hook and the `approval-stamp.py` CLI. Signers must be configured. The web panel (Mission Control) is not part of `--all`. [Gate doc](docs/gates/approval-gate.md). |
-| 19. Vault (`vault`) | shipped | `vault` | Installs `harness-vault` and the gate that refuses the forms of secret read or write in clear that it recognizes; a command it cannot analyze goes through. Keys are encrypted by age only after you initialize the vault and add them; the launcher needs adapting. Needs `age` and `age-keygen`. [Doc](docs/vault.md). |
+| 17. Loop Governor (`loop`) | shipped | `governor` | Audits the gates from their journals, and runs a proposed rule as a trial before anyone arms it. By hand: copy, adapt and enable the systemd units of the weekly audit ([launchers](docs/launchers.md)); configure the second judge, or an approved proposal stays pending; a veto by the first judge rejects it ([Doc](docs/governor.md)). |
+| 18. Human Approval (`human-approval`) | shipped | `gate-approval` | The Bash hook matches a list of patterns for production, money and destructive commands and asks for a signed human approval. Indirect calls escape it, and it lets a command through if the hook itself fails. The install adds the Bash hook and the `approval-stamp.py` CLI. Signers must be configured. Approval is human only if the agent cannot read the signing key; the hook protects neither the signers list nor the approval directory. The web panel (Mission Control) is not part of `--all`. [Gate doc](docs/gates/approval-gate.md). |
+| 19. Vault (`vault`) | shipped | `vault` | Installs `harness-vault` and the gate that refuses the forms of secret read or write in clear that it recognizes; a command it cannot analyze goes through. Keys are encrypted by age only after you initialize the vault and add them; the launcher needs adapting. Needs `age` and `age-keygen`; without them `--all` can report Vault installed although the encryption tests were skipped. [Doc](docs/vault.md). |
 | 20. Restore (`restore`) | shipped | `restore` | Installs `restore.py`: a borg backup and a test that restores the latest archive into a throwaway directory and compares it with the source. Needs `borg`. You configure the borg repository and create and enable the systemd timer with the module's command; nothing runs nightly until you do. [Doc](docs/restore.md). |
 
 ### Earlier names
@@ -328,12 +328,12 @@ kind.
 ```bash
 git clone https://github.com/kyrion-lab/integrity-framework.git
 cd integrity-framework
-python3 -m pytest tests/ -q         # 1093 tests (needs pytest, borg, age), no outbound network, no install
+python3 -m pytest tests/ -q         # 1093 tests (needs pytest, borg, age, ssh-keygen), no outbound network, no install
 bash install.sh --all               # then the layers, into ~/.claude
 ```
 
 The summary line of `--all` says what it did. With every tool present it reads
-`20 installed, 0 not built yet: `. If `borg` is missing, the Restore test fails, `--all` reports 19 installed and the failure, and exits with code 1. On failure, a `failed:` line follows the summary.
+`20 installed, 0 not built yet: `. Each missing dependency removes its layer from the count (`borg`: Restore, `ssh-keygen`: Approval); `--all` reports the rest installed and the failures, and exits with code 1. On failure, a `failed:` line follows the summary.
 Installing is not activating: Restore, Sentinel and Vault need steps by hand (see the layer table).
 To install one layer only, give its slug or its number ([The 20 layers](#the-20-layers)).
 
@@ -369,7 +369,7 @@ Some units call a tool you install yourself:
 - `restore` needs `borg`, from the install on (its test fails without it).
 - `vault` needs `age` and `age-keygen`.
 - `approval` needs `ssh-keygen` (openssh-client): its test suite calls it, and the install fails without it.
-- The full test suite needs `pytest`, `borg` (else `test_restore` fails) and `age`/`age-keygen` (else the vault suite is skipped).
+- The full test suite needs `pytest`, `borg` (else `test_restore` fails), `ssh-keygen` (else the approval tests fail) and `age`/`age-keygen` (else the vault suite is skipped).
 
 Without Codex or SkillSpector, both units refuse; neither passes by default.
 
