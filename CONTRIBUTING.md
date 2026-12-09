@@ -33,7 +33,7 @@ needs anything more than that to be tested, the change is wrong, not the CI.
 Current state of the suites, for reference:
 
 ```
-889 passed, 507 subtests passed in 306.66s
+902 passed, 507 subtests passed in 306.66s
 ```
 
 ---
