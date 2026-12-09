@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse gate on Write|Edit|MultiEdit: a STANDING settings file is never
-edited without an explicit human GO.
+"""PreToolUse gate on Bash|Write|Edit|MultiEdit: a STANDING settings file is
+never edited without an explicit human GO, whatever the tool.
 
 WHY (production post-mortem): an agent wired a hook into the shared settings
 file on its own initiative. The vendor's built-in auto-mode classifier did
@@ -10,7 +10,17 @@ Mutating a global settings file is not a local edit -- it changes the
 STANDING behavior of every pane on that machine at its next boot. That call
 belongs to the human operator.
 
-Rule: Write / Edit / MultiEdit on a protected settings file -> BLOCK exit 2,
+A second post-mortem, folded in: an agent refused by its permission prompt
+added the allow rule to its own settings file, then did the refused gesture.
+The one being watched must not be able to undo its own guard, and an Edit
+gate alone is dodged by `sed -i`, a redirection or a `cp` onto the file.
+So Bash is read too: redirection (`>`, `>>`), `tee`, `truncate`, the
+destination of `cp` / `mv` / `install` / `ln` / `rsync`, in-place `sed -i` /
+`perl -i`, and a `*.json` path named next to an inline python/node/perl/ruby
+that writes. Reads (`cat`, `jq`, `grep`) pass. Limit: `$HOME` and other
+variables are not expanded; a script file is not read.
+
+Rule: Write / Edit / MultiEdit / such a Bash write on a protected settings file -> BLOCK exit 2,
 unless a fresh GO stamp (< 30 min) was posted AFTER a real human GO. Same
 family of lock as the other stamped gates: short window, auditable trace.
 The stamp is never forged without a real GO: the gesture is journaled
@@ -31,6 +41,8 @@ Disarm (one session): HARNESS_SETTINGS_GO_GATE_DISABLE=1
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import sys
 import time
 
@@ -94,6 +106,71 @@ def is_protected(path: str, cwd: str = "") -> bool:
     return base in FAMILY_EXACT or base.endswith(FAMILY_SUFFIX)
 
 
+# -- Bash: the same file reached through the shell --------------------------
+# Folded in from a second gate on the reference machine: an agent that may not
+# Edit its settings file wrote it with `sed -i`, a redirection or a copy.
+SEPARATORS = {"|", "||", "&&", ";", ";;", "&", "(", ")", "\n"}
+PREFIXES = {"sudo", "command", "env", "nohup", "nice", "time"}
+DEST_LAST = {"cp", "mv", "install", "ln", "rsync"}
+INTERP = {"python", "python3", "node", "perl", "ruby"}
+WRITES = re.compile(r"open\([^)]*['\"][wax]\+?['\"]|write_text|write_bytes|json\.dump\(|\.write\(|"
+                    r"writeFileSync|writeFile\(|os\.replace|os\.rename|shutil\.(?:copy|move)")
+
+
+def segments(cmd: str):
+    """Shell instructions with redirections kept as tokens. None if unparsable."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace = " \t\r"
+        lex.wordchars += ":+@%,^{}[]$"
+        toks = list(lex)
+    except ValueError:
+        return None
+    segs, cur = [], []
+    for t in toks:
+        if t in SEPARATORS:
+            if cur:
+                segs.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    if cur:
+        segs.append(cur)
+    return segs
+
+
+def bash_write_targets(cmd: str) -> list[str]:
+    """Paths the command WRITES: redirection, tee, copy/move destination,
+    in-place sed/perl, truncate, and any path named next to an inline
+    interpreter that writes. Reads (cat, jq, grep) name nothing here."""
+    segs = segments(cmd)
+    if segs is None:
+        return []
+    out: list[str] = []
+    for seg in segs:
+        for k, t in enumerate(seg[:-1]):
+            if t in (">", ">>", ">|", "&>"):
+                out.append(seg[k + 1])
+        i = 0
+        while i < len(seg) and (seg[i] in PREFIXES or re.match(r"^[A-Za-z_]\w*=", seg[i])):
+            i += 1
+        if i >= len(seg):
+            continue
+        prog = os.path.basename(seg[i])
+        args = [a for a in seg[i + 1:] if a not in (">", ">>", ">|", "&>")]
+        pos = [a for a in args if not a.startswith("-")]
+        if prog in ("tee", "truncate"):
+            out += pos
+        elif prog in DEST_LAST and len(pos) >= 2:
+            out.append(pos[-1])
+        elif prog in ("sed", "perl") and any(re.match(r"^-[a-zA-Z]*i", a) or a.startswith("--in-place")
+                                             for a in args):
+            out += pos
+        elif prog in INTERP and WRITES.search(cmd):
+            out += [a for a in re.findall(r"[\w.~/-]+\.json", " ".join(seg))]
+    return out
+
+
 def stamp_path() -> str:
     """Path of the human-GO stamp, shared with the other stamped gates."""
     return os.environ.get("HARNESS_SETTINGS_STAMP") or os.path.join(
@@ -115,18 +192,24 @@ def main() -> None:
     if not data:
         gate_stat(HOOK, "fail-open")
         sys.exit(0)  # unreadable input: never block blindly
-    if data.get("tool_name") not in ("Write", "Edit", "MultiEdit"):
+    tool = data.get("tool_name")
+    if tool not in ("Write", "Edit", "MultiEdit", "Bash"):
         gate_stat(HOOK, "skip-out-of-scope")
         sys.exit(0)
-    path = (data.get("tool_input") or {}).get("file_path") or ""
     cwd = data.get("cwd") or os.getcwd()
+    if tool == "Bash":
+        hits = [t for t in bash_write_targets((data.get("tool_input") or {}).get("command") or "")
+                if is_protected(t, cwd)]
+        path = hits[0] if hits else ""
+    else:
+        path = (data.get("tool_input") or {}).get("file_path") or ""
     if not is_protected(path, cwd):
         gate_stat(HOOK, "pass")
         sys.exit(0)
     if stamp_is_fresh():
         gate_stat(HOOK, "skip-stamp", path=path)
         sys.exit(0)
-    gate_stat(HOOK, "block", path=path)
+    gate_stat(HOOK, "block", path=path, tool=tool)
     sys.stderr.write(
         "BLOCKED (settings-go gate): editing a STANDING settings file without "
         "an explicit human GO.\n"
@@ -140,7 +223,9 @@ def main() -> None:
         "2. after an explicit GO, refresh the stamp:\n"
         "     touch \"${HARNESS_SETTINGS_STAMP:-$HOME/.harness/"
         "settings-go.stamp}\"\n"
-        "3. redo the edit (30-minute window, journaled as skip-stamp).\n"
+        "3. redo the edit (30-minute window, journaled as skip-stamp). Writing the\n"
+        "   file from the shell (sed -i, a redirection, cp onto it) is the same\n"
+        "   edit and needs the same GO.\n"
         "NEVER forge the stamp without a real GO: every gesture lands in the "
         "gate-stats journal.\n"
         "Session kill-switch: HARNESS_SETTINGS_GO_GATE_DISABLE=1\n"
