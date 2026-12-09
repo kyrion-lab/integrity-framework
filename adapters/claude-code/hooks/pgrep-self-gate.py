@@ -35,6 +35,8 @@ STEM = "pgrep-self"
 
 
 _LONG = {"--full": "f", "--count": "c", "--quiet": "q", "--list-full": "l", "--list-name": "l"}
+_LONG_VALUE = {"--signal", "--delimiter", "--euid", "--egid", "--pgroup", "--pid", "--parent", "--session",
+               "--terminal", "--uid", "--group", "--ns", "--nslist", "--runstates", "--older", "--cgroup", "--env"}
 _TAKES_VALUE = set("dgGPstTuUFO")   # short options whose value must not be read as flags (`-ualice`, `-u alice`)
 
 
@@ -48,6 +50,10 @@ def letters(seg):
             out.add(_LONG[a])
         elif not a.startswith("-"):
             pos.append(a)
+        elif a in _LONG_VALUE:   # `--euid alice` (the `--uid=x` form is one token and never positional)
+            i += 1
+            if i + 1 < len(seg) and seg[i] == "$":
+                i += 1
         elif not a.startswith("--"):
             for j, ch in enumerate(a[1:], 1):
                 if ch in _TAKES_VALUE:
@@ -95,7 +101,13 @@ def matches_itself(m, cmd):
     def val(v):
         a = re.search(r"(?<![\w$])" + re.escape(v.group(1)) + r"=([^\s;&|'\"]*)", cmd)
         if a and a.group(1).startswith(("$(", "`")):
-            runtime.append(1)   # `LAB=$(cat f)`: the value is computed at run time, its text is not in the bash -c line
+            # `LAB=$(cat f)`: read from a file at run time, its text is not in the bash -c line. Any other
+            # computation (`printf`, `echo`...) can rebuild text that is in the line: same as an unknown variable.
+            body = re.search(r"(?<![\w$])" + re.escape(v.group(1)) + r"=(?:\$\(([^)]*)\)|`([^`]*)`)", cmd)
+            if body and re.fullmatch(r"\s*cat\s+[\w./~-]+\s*", body.group(1) or body.group(2) or ""):
+                runtime.append(1)
+                return a.group(1)
+            return v.group(0)
         return a.group(1) if a else v.group(0)
     m = re.sub(r"\$\{?(\w+)\}?", val, m)
     if runtime:
@@ -145,7 +157,7 @@ def repair(cmd: str):
     if not ms:
         return None
     repls = []
-    for p in re.finditer(r"\b(?:pgrep|pkill)(?:\s+(?:-[A-Za-z]*[dgGPstTuUFO]\s+[\w.,@:+$-]+|--?[A-Za-z][\w-]*))*\s+(['\"]?)", cmd):
+    for p in re.finditer(r"\b(?:pgrep|pkill)(?:\s+(?:-[A-Za-z]*[dgGPstTuUFO]\s+[\w.,@:+$-]+|--(?:signal|delimiter|euid|egid|pgroup|pid|parent|session|terminal|uid|group|ns|nslist|runstates|older|cgroup|env)\s+[\w.,@:+$-]+|--?[A-Za-z][\w-]*))*\s+(['\"]?)", cmd):
         for m in ms:
             q, end = p.group(1), p.end()
             if not cmd.startswith(m, end):
