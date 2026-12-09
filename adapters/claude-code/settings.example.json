@@ -120,6 +120,10 @@
           {
             "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/relaunch-threshold-gate.py"
+          },
+          {
+            "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/plan-limit-gate.py"
           }
         ]
       }
