@@ -1,0 +1,11 @@
+[
+  {
+    "nom": "settings-json-unreadable",
+    "pourquoi": "Example recipe. A broken ~/.claude/settings.json silences every hook. The gesture keeps the broken file as a copy, then restores the last good .bak; the return puts the broken bytes back.",
+    "detecteur": "python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \"$SR_HOME/.claude/settings.json\"",
+    "geste": "cp -a \"$SR_HOME/.claude/settings.json\" \"$SR_HOME/.claude/settings.json.CORRUPT-$(date +%s%N)\" && cp -a \"$SR_HOME/.claude/settings.json.bak\" \"$SR_HOME/.claude/settings.json\"",
+    "preuve": "python3 -c 'import json,sys; json.load(open(sys.argv[1]))' \"$SR_HOME/.claude/settings.json\"",
+    "copies": "$SR_HOME/.claude/settings.json.CORRUPT-*",
+    "retour": "cp -a {copie} \"$SR_HOME/.claude/settings.json\""
+  }
+]
