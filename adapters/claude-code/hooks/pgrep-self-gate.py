@@ -39,20 +39,25 @@ _TAKES_VALUE = set("dgGPstTuUFO")   # short options whose value must not be read
 
 
 def letters(seg):
-    """Option letters of a pgrep/pkill call: short clusters stop at a value-taking letter; long ones are mapped."""
-    out, i = set(), 1
+    """Option letters and positional args of a pgrep/pkill call: short clusters stop at a value-taking letter
+    (its value is not positional, so `-u alice` never makes `alice` the pattern); long ones are mapped."""
+    out, pos, i = set(), [], 1
     while i < len(seg):
         a = seg[i]
         if a in _LONG:
             out.add(_LONG[a])
-        elif a.startswith("-") and not a.startswith("--"):
+        elif not a.startswith("-"):
+            pos.append(a)
+        elif not a.startswith("--"):
             for j, ch in enumerate(a[1:], 1):
                 if ch in _TAKES_VALUE:
                     i += 1 if j == len(a) - 1 else 0   # value is the next token only when the letter ends the cluster
+                    if j == len(a) - 1 and i + 1 < len(seg) and seg[i] == "$":
+                        i += 1   # `-u $USER` is tokenised `$` `USER`: skip the name too, it is not the pattern
                     break
                 out.add(ch)
         i += 1
-    return out
+    return out, pos
 
 
 _LOOP_WORDS = {"while", "until", "for", "do", "then", "if", "elif", "else", "done", "fi", "break"}
@@ -68,14 +73,13 @@ def self_matching_pattern(seg, simple=True):
         return None
     redir = next((i for i, a in enumerate(seg) if a[0] in "<>&;()|"), len(seg))   # `>/dev/null`, `2>&1`, `);`
     seg = seg[:redir - 1] if redir < len(seg) and seg[redir - 1].isdigit() else seg[:redir]
-    lt = letters(seg)
+    lt, patterns = letters(seg)
     if "f" not in lt:
         return None
     # A bare listing (`pgrep -af X | head`) only shows one extra line: allowed.
     # A listing whose output is thrown away, or that sits in a loop / before `&&` `||`, is a wait: blocked.
     if bare and not discarded and lt & set("la") and not lt & set("cq"):
         return None
-    patterns = [a for a in seg[1:] if not a.startswith("-")]
     if not patterns or "[" in patterns[-1]:
         return None
     return patterns[-1]
@@ -87,11 +91,16 @@ def matches_itself(m, cmd):
     shortcut: regex Python, pas ERE ; on any doubt (unknown variable, POSIX class, invalid regex): True."""
     if "[:" in m:
         return True
+    runtime = []
     def val(v):
         a = re.search(r"(?<![\w$])" + re.escape(v.group(1)) + r"=([^\s;&|'\"]*)", cmd)
+        if a and a.group(1).startswith(("$(", "`")):
+            runtime.append(1)   # `LAB=$(cat f)`: the value is computed at run time, its text is not in the bash -c line
         return a.group(1) if a else v.group(0)
     m = re.sub(r"\$\{?(\w+)\}?", val, m)
-    if "$" in m:
+    if runtime:
+        return False
+    if re.search(r"\$[\w{(]", m):   # a `$` that ends the pattern or precedes `)` `|` is an end anchor, not a variable
         return True
     try:
         return re.search(m, cmd) is not None
@@ -136,7 +145,7 @@ def repair(cmd: str):
     if not ms:
         return None
     repls = []
-    for p in re.finditer(r"\b(?:pgrep|pkill)(?:\s+--?[A-Za-z][\w-]*)*\s+(['\"]?)", cmd):
+    for p in re.finditer(r"\b(?:pgrep|pkill)(?:\s+(?:-[A-Za-z]*[dgGPstTuUFO]\s+[\w.,@:+$-]+|--?[A-Za-z][\w-]*))*\s+(['\"]?)", cmd):
         for m in ms:
             q, end = p.group(1), p.end()
             if not cmd.startswith(m, end):

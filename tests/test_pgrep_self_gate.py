@@ -40,6 +40,26 @@ class TestPgrepSelfGate(unittest.TestCase):
             r = run(cmd)
             self.assertEqual((r.returncode, r.stdout.strip()), (0, ""), cmd)
 
+    def test_option_value_is_never_the_pattern(self):
+        """`-u alice` / `-u $USER` after the pattern: the value is not the pattern (it was read as one and
+        blocked as "alice" / "USER"), and the repair skips a value-taking option placed before the pattern."""
+        self.assertEqual(repaired("pgrep -f tools/bench -u alice"), "pgrep -f '[t]ools/bench' -u alice")
+        self.assertEqual(repaired("pgrep -f tools/bench -u $USER"), "pgrep -f '[t]ools/bench' -u $USER")
+        self.assertEqual(repaired("pgrep -u $USER -f tools/bench"), "pgrep -u $USER -f '[t]ools/bench'")
+
+    def test_value_computed_at_run_time_does_not_match_itself(self):
+        """`P=$(cat f)` or `P=\\`cat f\\``: the value is computed at run time, its text is not in the bash -c line.
+        An unknown variable stays a block (any doubt = it may match itself)."""
+        for cmd in ('P=`cat pat`; pgrep -f "$P"', 'P=$(cat pat)\npgrep -f "$P"'):
+            r = run(cmd)
+            self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "", ""), cmd)
+        self.assertEqual(run('pgrep -f "$UNKNOWN"').returncode, 2)
+
+    def test_final_dollar_is_an_end_anchor(self):
+        """`bench$` ends with an anchor, not a variable: the text `bench$'` of the line does not match it."""
+        r = run("while pgrep -f 'tools/bench$'; do sleep 1; done")
+        self.assertEqual((r.returncode, r.stdout.strip(), r.stderr), (0, "", ""))
+
     def test_unparsable_fails_open_and_kill_switch(self):
         self.assertEqual(run("pgrep -f 'unclosed").returncode, 0)
         r = run("pkill -f '.foo'", HARNESS_PGREP_SELF_GATE_DISABLE="1")
