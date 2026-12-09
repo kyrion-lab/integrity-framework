@@ -44,8 +44,14 @@ margin in the environment that launches Claude Code, or disarm for one session.
 
 - It stops launching, not working: the session can keep reading, editing and
   running other commands as long as it likes above the threshold.
-- A headless launch hidden in a script file, `eval` or `bash -c '...'` is not
-  seen; only the command as typed in the Bash call is read.
+- The Bash call is read quote-aware: `claude` with `-p` or `--print` anywhere
+  among its options is refused, while the same words inside quotes (an `echo`,
+  a commit message) pass. `bash -c '...'` is read two levels deep. A launch
+  hidden in a script file or `eval` is not seen.
+- `SendMessage` is not refused above the threshold. Messaging a sub-agent that
+  already finished can resume it and spend context again, but the same tool is
+  how a session talks to live agents and hands off, and the hook cannot tell the
+  two apart: a refusal would cut the handoff. Treat a resume as a launch yourself.
 - The measure lags by one message: the call that crosses the threshold is
   judged on the previous message's usage.
 - No transcript, or no usage in it, means nothing is measured: the call

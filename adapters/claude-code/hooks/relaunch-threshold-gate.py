@@ -12,8 +12,8 @@ subagent-ceiling-gate). Its context is the usage of the last assistant message o
 (input + cache read + cache creation tokens).
 
 Refused above the threshold: the Agent / Task tool, and a Bash command that starts a headless session
-(`claude -p`, `claude --print`, as a command, after `;` `&` `|` or a new line, env assignments and
-bash/sh in front tolerated). Every other tool and command passes, so the session can still read, commit
+(`claude` with `-p` or `--print` among its options, as a command, after `;` `&` `|` or a new line, env
+assignments and bash/sh in front tolerated; text inside quotes is not a command). Every other tool and command passes, so the session can still read, commit
 and write the handoff.
 
 Env: HARNESS_RELAUNCH_THRESHOLD, tokens, default 150000.
@@ -30,15 +30,29 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, os.pardir, "core", "common"))
 try:
     from _hook import gate_stat
-    from _context import context_of
+    from _context import context_of, simple_commands
 except Exception:
     sys.exit(0)  # fail-open: a broken helper must never block the work
 
 HOOK = "relaunch-threshold"
 DISABLE_ENV = "HARNESS_RELAUNCH_THRESHOLD_GATE_DISABLE"
 DEFAULT_THRESHOLD = 150_000
-LEAD = r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*(?:(?:bash|sh)\s+)?(?:\S*/)?"
-HEADLESS = re.compile(LEAD + r"claude\s+(?:-p\b|--print\b)")
+ASSIGN = re.compile(r"\w+=")
+
+
+def is_headless(cmd, depth=0):
+    """True when a simple command of `cmd` runs `claude` with -p / --print anywhere among its options.
+    Quote-aware: text inside quotes is not a command. `bash -c '...'` is read one level deep."""
+    for words in simple_commands(cmd) or ():
+        while words and ASSIGN.match(words[0]):
+            words = words[1:]
+        if words and os.path.basename(words[0]) in ("bash", "sh") and depth < 2:
+            if "-c" in words[1:-1] and is_headless(words[words.index("-c") + 1], depth + 1):
+                return True
+            words = words[1:]
+        if words and os.path.basename(words[0]) == "claude" and any(w in ("-p", "--print") for w in words[1:]):
+            return True
+    return False
 
 
 def env_int(name, default):
@@ -61,7 +75,7 @@ def main():
         pass
     elif tool == "Bash":
         cmd = (e.get("tool_input") or {}).get("command") if isinstance(e.get("tool_input"), dict) else None
-        if not isinstance(cmd, str) or not HEADLESS.search(cmd):
+        if not isinstance(cmd, str) or not is_headless(cmd):
             return 0
     else:
         return 0

@@ -101,5 +101,20 @@ class TestRelaunchThresholdGate(unittest.TestCase):
         self.assertEqual(self.last_stat()["result"], "skip-disabled")
 
 
+    def test_options_before_dash_p_are_refused(self):
+        self.ctx(170_000)
+        for cmd in ("claude --model sonnet -p x", "claude --dangerously-skip-permissions --print x",
+                    "FOO=1 bash -c 'claude --model m -p x'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.run_hook("Bash", {"command": cmd}).returncode, 2)
+
+    def test_quoted_text_is_not_a_launch(self):
+        self.ctx(170_000)
+        for cmd in ("printf '%s' 'a; claude -p x'", 'echo "x | claude -p y"', "echo 'a\nclaude -p x'",
+                    "git commit -m 'run claude -p later'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.run_hook("Bash", {"command": cmd}).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
