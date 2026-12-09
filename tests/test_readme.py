@@ -3,6 +3,7 @@
 README_UNDER_TEST points the checks at a copy (red controls); links still resolve from the repo root.
 """
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -14,7 +15,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent.parent
 README = Path(os.environ.get("README_UNDER_TEST") or ROOT / "README.md")
 # Counts of the Status column; a change of count is a decision, made here and in the README together.
-EXPECTED_STATUS = {"proven": 21}
+EXPECTED_STATUS = {"shipped": 16, "not built yet": 4}
 # "N passed" lines that report one test file (CONTRIBUTING.md's worked mutation example), not the whole suite.
 SINGLE_FILE_RUNS = {("CONTRIBUTING.md", "7"), ("CONTRIBUTING.md", "8")}
 NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "twenty-one": 21}
@@ -113,12 +114,20 @@ class TestReadme(unittest.TestCase):
                 len(hits), expected, "README.md: %d rows '%s', %d expected, at lines %s" % (len(hits), status, expected, hits)
             )
         self.assertEqual(len(self.layer_rows), sum(EXPECTED_STATUS.values()), "README.md: a row has an unknown Status")
+        # Checked here, not in a test of its own (the README cites the test count): the table is layers.json, in order.
+        layers = json.loads((ROOT / "layers.json").read_text(encoding="utf-8"))["layers"]
+        self.assertEqual(len(layers), len(self.layer_rows), "README.md: one row per layer of layers.json")
+        for (n, row), layer in zip(self.layer_rows, layers):
+            self.assertTrue(row[0].startswith("%d. " % layer["number"]), "README.md:%d: layer %d expected" % (n, layer["number"]))
+            self.assertIn("(`%s`)" % layer["slug"], row[0], "README.md:%d: slug %s expected" % (n, layer["slug"]))
+            self.assertEqual(re.findall(r"`([^`]+)`", row[2]), layer["units"], "README.md:%d: units differ from layers.json" % n)
+            self.assertEqual(row[1] == "not built yet", not layer["units"], "README.md:%d: status and units disagree" % n)
 
-    def test_prose_proven_count_matches_the_table(self):
+    def test_prose_shipped_count_matches_the_table(self):
         text = " ".join(line for _, line in self.lines)
-        m = re.search(r"([\w-]+) layers are \*\*proven\*\*", text)
-        self.assertTrue(m, "README.md: the sentence counting proven layers is gone")
-        self.assertEqual(NUMBER_WORDS.get(m.group(1).lower()), EXPECTED_STATUS["proven"])
+        m = re.search(r"([\w-]+) layers are \*\*shipped\*\*", text)
+        self.assertTrue(m, "README.md: the sentence counting shipped layers is gone")
+        self.assertEqual(NUMBER_WORDS.get(m.group(1).lower()), EXPECTED_STATUS["shipped"])
 
     def test_no_layer_is_left_in_flight(self):
         stale = [n for n, line in self.lines if re.search(r"being built|planned", line)]
