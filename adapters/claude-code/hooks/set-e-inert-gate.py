@@ -66,7 +66,11 @@ def segments(cmd: str):
     except ValueError:
         return None
     segs, cur = [], []
+    parts = []
     for t in toks:
+        # punctuation_chars glues `);` `))` `)&&` into one token: cut it into its separators
+        parts.extend(re.findall(r"&&|\|\||;;|[|;&()]", t) if re.fullmatch(r"[();|&]+", t) else [t])
+    for t in parts:
         if t in SEPARATORS:
             if cur:
                 segs.append(cur)
