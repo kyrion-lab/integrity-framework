@@ -22,7 +22,9 @@ What it lets through: `.env.example`, `.env.sample`, `.env.template`; a read red
 WORKAROUND to hand the agent: names only (`cut -d= -f1 .env`), a presence test (`[ -n "${KEY:-}" ]`), and
 `harness-vault run NAME -- <command>` so the value never reaches the output.
 
-Escape hatch for the human, in a Bash command: [SECRET-AUTHORIZED reason=<text with no closing bracket>]
+Escape tag, in a Bash command: [SECRET-AUTHORIZED reason=<text with no closing bracket>]. A hook cannot tell who wrote
+the command: the tag is a visible, logged convention (gate-stats), not a proof of human origin. Only the
+kill switch below, set in the environment before the session starts, is out of the agent's reach.
 Disarm (one session): HARNESS_SECRET_PLAINTEXT_GATE_DISABLE=1
 """
 import json
@@ -47,17 +49,30 @@ READERS = {"cat", "less", "more", "head", "tail", "sed", "awk", "gawk", "grep", 
            "bat", "nl", "tac", "xxd", "od", "hexdump", "strings", "base64", "cut", "sort", "uniq", "jq", "view",
            "vim", "vi", "nano", "emacs"}
 NAME_PART = r"[A-Za-z0-9_]*(?:API_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|CREDENTIALS?)[A-Za-z0-9_]*"
-SECRET_VAR = re.compile(r"\$(?:\{(" + NAME_PART + r")\}|(" + NAME_PART + r")\b)")
+SECRET_VAR = re.compile(r"\$(?:\{(" + NAME_PART + r")[^}]*\}|(" + NAME_PART + r")\b)", re.I)
+SAFE_EXPANSION = re.compile(r"\$\{#[A-Za-z0-9_]+\}|\$\{[A-Za-z0-9_]+:?\+[^}]*\}")  # length, ${K:+word}
 KEY_SHAPE = re.compile(
     r"sk-ant-[A-Za-z0-9_\-]{20,}|sk-[A-Za-z0-9]{32,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
     r"|xox[abprs]-[A-Za-z0-9\-]{10,}|AGE-SECRET-KEY-1[A-Z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")
 ASSIGN = re.compile(r"(?<![A-Za-z0-9_])" + NAME_PART + r"[\"']?\s*[=:]\s*[\"']?"
                     r"(?!\$|\{|<|\(|your|xxx|change|example|placeholder|todo)([A-Za-z0-9_\-/+.=]{12,})", re.I)
-REDUCER = re.compile(r"\bcut\b[^|]*-d\s*['\"]?=['\"]?\s*-f\s*1\b|sed\b[^|]*s/=\.\*//|awk\b[^|]*-F\s*=[^|]*\$1"
-                     r"|\|\s*wc\b|\|\s*grep\s+-[a-zA-Z]*[cqlL]\b")
+REDUCER = re.compile(r"^cut\b.*-d\s*['\"]?=['\"]?\s*-f\s*1\b|^sed\b.*s/=\.\*//|^awk\b.*-F\s*=.*\$1"
+                     r"|^wc\b|^grep\s+-[a-zA-Z]*[cqlL]\b")
 EXAMPLE_SUFFIX = (".example", ".sample", ".template", ".dist", ".defaults")
 PROFILES = {".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv", ".envrc", "environment"}
 SSH_KEYS = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+
+
+def vault_identities():
+    """The identity files harness-vault will use: HARNESS_VAULT_IDENTITY, else <HARNESS_VAULT_DIR>/identity.txt."""
+    out = set()
+    ident = os.environ.get("HARNESS_VAULT_IDENTITY")
+    if ident:
+        out.add(os.path.abspath(os.path.expanduser(ident)))
+    vdir = os.environ.get("HARNESS_VAULT_DIR")
+    if vdir:
+        out.add(os.path.abspath(os.path.join(os.path.expanduser(vdir), "identity.txt")))
+    return out
 
 
 def is_secret_path(path):
@@ -71,7 +86,9 @@ def is_secret_path(path):
         return True
     if base == "credentials" and os.path.basename(os.path.dirname(p)) == ".aws":
         return True
-    return base == "identity.txt" and "harness-vault" in p
+    if base.endswith("identity.txt") and "harness-vault" in p:
+        return True
+    return os.path.abspath(p) in vault_identities()
 
 
 def tokens(cmd):
@@ -85,17 +102,37 @@ def tokens(cmd):
 
 
 def segments(toks):
-    segs, cur = [], []
+    """Segments with their pipeline number: only `|` keeps two segments in the same pipeline."""
+    segs, cur, pipe = [], [], 0
     for t in toks:
         if t in SEPARATORS:
             if cur:
-                segs.append(cur)
+                segs.append((cur, pipe))
             cur = []
+            if t != "|":
+                pipe += 1
         else:
             cur.append(t)
     if cur:
-        segs.append(cur)
+        segs.append((cur, pipe))
     return segs
+
+
+def command_of(seg):
+    i = 0
+    while i < len(seg) and (seg[i] in PREFIXES or re.match(r"^[A-Za-z_]\w*=", seg[i])):
+        i += 1
+    return seg[i:]
+
+
+def is_reduced(segs, k):
+    """True when this segment, or a later one of the SAME pipeline, cuts the output down to names or counts."""
+    for seg, pipe in segs[k:]:
+        if pipe != segs[k][1]:
+            break
+        if REDUCER.search(" ".join(command_of(seg))):
+            return True
+    return False
 
 
 def secret_var_use(arg):
@@ -108,8 +145,9 @@ def bash_reason(cmd):
     toks = tokens(cmd)
     if toks is None:
         return "fail-open", None
-    reduced = bool(REDUCER.search(cmd))
-    for seg in segments(toks):
+    segs = segments(toks)
+    for k, (seg, _pipe) in enumerate(segs):
+        reduced = is_reduced(segs, k)
         i = 0
         while i < len(seg) and (seg[i] in PREFIXES or re.match(r"^[A-Za-z_]\w*=", seg[i])):
             i += 1
@@ -127,16 +165,14 @@ def bash_reason(cmd):
                 return "block", "%s of %s" % (name, os.path.basename(hit[0]))
         if name in ("echo", "printf", "print"):
             for a in args:
-                if re.search(r"\$\{[A-Za-z0-9_]+(?:[:#%/^,]|\[)", a) and not re.search(r"\$\{" + NAME_PART + r"\}", a):
-                    continue  # ${KEY:+set}, ${#KEY}: a test or a length, not the value
-                var = secret_var_use(a)
+                var = secret_var_use(SAFE_EXPANSION.sub("", a))  # ${KEY:+set}, ${#KEY} are not the value
                 if var:
                     return "block", "%s of $%s" % (name, var)
         dump = (name in ("env", "printenv") and not [a for a in args if not a.startswith("-")]) \
             or (name == "export" and args == ["-p"]) or (name == "declare" and args[:1] in (["-x"], ["-p"], ["-xp"]))
         if dump and not reduced:
             return "block", "dump of the environment (%s)" % name
-        if name == "printenv" and any(re.fullmatch(NAME_PART, a) for a in args) and not reduced:
+        if name == "printenv" and any(re.fullmatch(NAME_PART, a, re.I) for a in args) and not reduced:
             return "block", "printenv of a secret variable"
         if name == "tee":
             tgt = [a for a in args if not a.startswith("-") and is_secret_path(a)]
@@ -205,7 +241,7 @@ def main():
         "rotation. The vault exists so the value never passes through the agent.\n"
         "Do this instead: names only (`cut -d= -f1 .env`), a presence test (`[ -n \"${KEY:-}\" ]`), and "
         "`harness-vault run NAME -- <command>` to hand the value to one process without printing it.\n"
-        "If the human operator really wants it, they add the tag [SECRET-AUTHORIZED reason=...] to a Bash command. "
+        "If the operator really wants it, the command carries the tag [SECRET-AUTHORIZED reason=...] (logged, not authenticated). "
         "Session kill-switch: %s=1\n" % (why, DISABLE_ENV)
     )
     return 2

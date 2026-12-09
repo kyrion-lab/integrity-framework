@@ -111,6 +111,43 @@ class TestGate(unittest.TestCase):
         self.assertBlocks(self.bash("cat .env [SECRET-AUTHORIZED reason=]"))
         self.assertPasses(self.bash("cat .env", dict(self.env, HARNESS_SECRET_PLAINTEXT_GATE_DISABLE="1")))
 
+    # --- defects found by review
+    def test_reducer_scoped_to_its_own_pipeline(self):
+        # a reducer-looking text in an independent command must not disarm the read before it
+        self.assertBlocks(self.bash("cat .env; echo 'cut -d= -f1'"))
+        self.assertBlocks(self.bash("cat .env && echo \"x | wc -l\""))
+        self.assertBlocks(self.bash("env; echo 'sed s/=.\x2a//'"))
+        self.assertPasses(self.bash("cat .env | cut -d= -f1; echo done"))
+        self.assertPasses(self.bash("cat .env | wc -l && echo done"))
+
+    def test_expansions_that_print_the_value_block(self):
+        for cmd in ('echo "${DB_PASSWORD:-}"', 'echo "${DB_PASSWORD:-x}"', 'echo ${API_KEY:0:8}',
+                    'echo "${GITHUB_TOKEN%x}"', 'echo "${API_KEY^^}"', "printf '%s' \"${MY_SECRET/a/b}\""):
+            self.assertBlocks(self.bash(cmd))
+        self.assertPasses(self.bash('echo "${DB_PASSWORD:+set}"'))
+        self.assertPasses(self.bash('echo "${#DB_PASSWORD}"'))
+
+    def test_lowercase_variable_names_block(self):
+        self.assertBlocks(self.bash("printf '%s' $api_key"))
+        self.assertBlocks(self.bash('echo "${db_password}"'))
+        self.assertBlocks(self.bash("printenv github_token"))
+        self.assertPasses(self.bash("echo $home"))
+
+    def test_configured_identity_path_is_secret(self):
+        ident = "/srv/keys/yubikey-identity.txt"
+        env = dict(self.env, HARNESS_VAULT_IDENTITY="/srv/keys/vault.key")
+        self.assertPasses(self.bash("cat /srv/keys/vault.key"))                  # no env: an ordinary file
+        self.assertBlocks(self.bash("cat /srv/keys/vault.key", env))
+        self.assertBlocks(self.bash("cat /home/u/.config/harness-vault/" + "yubikey-identity.txt"))
+        self.assertBlocks(self.run_payload({"tool_name": "Read", "tool_input": {"file_path": "/srv/keys/vault.key"}}, env))
+        self.assertBlocks(self.bash("cat /tmp/v/identity.txt", dict(self.env, HARNESS_VAULT_DIR="/tmp/v")))
+        self.assertPasses(self.bash("cat " + ident))                             # not under a harness-vault path
+
+    def test_authorisation_tag_is_documented_as_unauthenticated(self):
+        text = (Path(__file__).resolve().parent.parent / "docs" / "vault.md").read_text()
+        self.assertIn("not a proof of human origin", text)
+        self.assertNotIn("Escape hatch for the human", text)
+
     # --- Read, Write, Edit
     def test_read_tool(self):
         self.assertBlocks(self.run_payload({"tool_name": "Read", "tool_input": {"file_path": "/srv/app/.env"}}))

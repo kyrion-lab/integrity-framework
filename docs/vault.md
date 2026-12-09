@@ -65,8 +65,9 @@ Lets through: `.env.example`, `.env.sample`, `.env.template`; reads reduced to n
 `harness-vault run`.
 
 The refusal has four parts (what, why, what to do instead, how a human overrides): names only, a presence
-test, `harness-vault run NAME -- <command>`. Escape hatch for the human, in a Bash command:
-`[SECRET-AUTHORIZED reason=<text>]`. Kill switch for one session: `HARNESS_SECRET_PLAINTEXT_GATE_DISABLE=1`.
+test, `harness-vault run NAME -- <command>`. Escape tag, in a Bash command:
+`[SECRET-AUTHORIZED reason=<text>]`: it is logged, but it is not a proof of human origin (see Known limits).
+Kill switch for one session, set by the operator before the session starts: `HARNESS_SECRET_PLAINTEXT_GATE_DISABLE=1`.
 
 ## Known limits
 
@@ -80,6 +81,9 @@ test, `harness-vault run NAME -- <command>`. Escape hatch for the human, in a Ba
 - `harness-vault run` puts the value in the child's environment: that child, and anything it spawns, can read it
   (including through `/proc/<pid>/environ` by the same user). The vault removes the secret from files and from
   the parent shell, not from the process that needs it.
+- The `[SECRET-AUTHORIZED ...]` tag is read from the command text, and a hook only sees that text: an agent can
+  write the tag itself. It leaves a visible trace in the command and in the gate journal, nothing more. The
+  only lever out of the agent's reach is the kill switch, exported by the operator before the session.
 - The `Read` tool has no escape tag: only the kill switch lifts a refusal there.
 - Without a YubiKey, the identity file is the weak point (see above). The tool is tested against software
   identities only; the YubiKey path rests on age-plugin-yubikey's own behaviour and was not exercised in this
