@@ -25,6 +25,7 @@ A unit is one of `tools/publier-couche --list` (a gate hook, or a module such as
 (intent-lock, airlock-warden, library-shield, token-budget, self-repair), and three
 are human gestures with nothing to install (human-approval, vault, restore). For
 those, install.sh prints `not built yet, skipped` and goes on: it does not fail.
+`--all` ends on one line that says it: `12 installed, 8 not built yet: <slugs>`.
 
 ## What it does
 
@@ -35,18 +36,25 @@ installer does the real work:
 1. copies the unit to a staging directory and runs its tests there (nothing wired yet);
 2. moves it to `~/.claude/integrity/<unit>/`;
 3. backs up `~/.claude/settings.json` (timestamped), then merges the unit's hooks into it;
-4. holds a lock on `$HOME`, so two installs never write `settings.json` at once.
+   every write is atomic (temporary file in the same directory, fsync, rename), and a
+   `settings.json` that is a symlink is written through: the link stays a link.
 
-If one unit of a layer fails, the units this run added are uninstalled again, in
-reverse order: `settings.json` is never left with half a layer. With `--all`, a
-failed layer is rolled back the same way, the other layers stay installed, and the
-exit code is 1.
+install.sh takes one exclusive lock on `$HOME` before it reads what is installed and
+holds it to the end of the run (one layer or `--all`); the units' installers reuse that
+lock instead of waiting on it. Two installs never interleave.
+
+If one unit of a layer fails (or the run stops on an error), the units this run added
+are uninstalled again, in reverse order: `settings.json` is never left with half a
+layer. If that rollback itself fails, install.sh says so and names the units still
+installed. With `--all`, a failed layer is rolled back the same way, the other layers
+stay installed, and the exit code is 1.
 
 ## Uninstall
 
 `--desinstaller` removes, unit by unit in reverse order, the hooks and files the
-units added. When the layers are removed in the reverse order of their install,
-`settings.json` comes back identical to the byte to what it was before. The
+units added (only those, the rest of the file is kept). When the last layer goes and
+the JSON left equals the one from before the first layer, `settings.json` gets its
+original bytes back, whatever order the layers were removed in. The
 backups the installer wrote are deleted after the last layer goes, only when
 `settings.json` matches the state before the first layer.
 
