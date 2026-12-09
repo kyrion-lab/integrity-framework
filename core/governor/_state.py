@@ -81,9 +81,11 @@ def cutoff_iso(days: int) -> str:
     return (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
 
 
-def read_journal(since: str = "", until: str = "", results=None):
+def read_journal(since: str = "", until: str = "", results=None, strict: bool = False):
     """Records of the gate-stats journal, filtered. Fail-open: an unreadable or
     absent journal yields [] and the caller reports zero, never an error.
+    With `strict=True` a journal that EXISTS but cannot be read raises OSError,
+    so a caller that would turn "zero" into a verdict can say "not measured".
 
     Timestamps are compared as strings: `datetime.isoformat(timespec="seconds")`
     is fixed-width, so lexical order IS chronological order.
@@ -109,7 +111,11 @@ def read_journal(since: str = "", until: str = "", results=None):
                 if results and rec.get("result") not in results:
                     continue
                 out.append(rec)
+    except FileNotFoundError:
+        return []
     except OSError:
+        if strict:
+            raise
         return []
     return out
 

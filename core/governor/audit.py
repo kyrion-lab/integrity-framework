@@ -128,6 +128,21 @@ def is_alive(path: str, alive_stems) -> bool:
     return any(stem in source for stem in alive_stems)
 
 
+def is_wired_hook(hook: str, wired) -> bool:
+    """A journaled hook is wired when its name appears in a wired script (the
+    same textual test as is_alive). An unreadable script counts as wired."""
+    for path in wired:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                if hook in fh.read():
+                    return True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+    return False
+
+
 def sample_line(rec: dict) -> str:
     """One journal record as evidence: timestamp + the payload minus the
     routine fields, secrets scrubbed by the shared helper."""
@@ -155,9 +170,10 @@ def exceptions_report(records, wired):
                 "Dead weight or broken gate. Decision: retire / keep"
                 % (os.path.basename(path), days))
     for hook, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
-        if count < noisy_min:
-            continue
-        samples = [r for r in blocked if str(r.get("hook")) == hook][-3:]
+        if count < noisy_min or not is_wired_hook(hook, wired):
+            continue                  # a hook no longer wired needs no decision
+        samples = sorted((r for r in blocked if str(r.get("hook")) == hook),
+                         key=lambda r: str(r.get("ts", "")))[-3:]
         rendered = "\n".join(sample_line(r) for r in reversed(samples))
         lines.append(
             "- NOISY **%s**: %d block/deny in %d days. The last 3:\n%s\n"
@@ -170,9 +186,17 @@ def exceptions_report(records, wired):
 def main() -> int:
     os.makedirs(GOVERNOR_DIR, exist_ok=True)
     days = int_env("HARNESS_GOVERNOR_WINDOW_DAYS", 30)
-    records = read_journal(since=cutoff_iso(days))
     wired = wired_scripts()
-    lines = exceptions_report(records, wired)
+    unreadable = False
+    try:
+        records = read_journal(since=cutoff_iso(days), strict=True)
+    except OSError:
+        # Not zero events: not measured. Accusing every wired hook of silence
+        # from a journal we could not read would be a false alarm.
+        records, unreadable = [], True
+    lines = (["- JOURNAL UNREADABLE: the gate-stats journal exists but cannot be "
+              "read, so no hook was judged this run. Decision: fix the journal"]
+             if unreadable else exceptions_report(records, wired))
     stamp = now_iso()
 
     if lines:
@@ -200,7 +224,7 @@ def main() -> int:
         print("audit-log write FAILED: the sentinel will not see this run")
     gate_stat(HOOK, "warn" if lines else "pass",
               exceptions=len(lines), events=len(records), wired=len(wired))
-    return 0 if logged else 1
+    return 0 if logged and not unreadable else 1
 
 
 if __name__ == "__main__":

@@ -81,7 +81,8 @@ def open_trial(stem: str, days: int) -> int:
 def observations(stem: str, start: str, end: str):
     """The `observe` records of THIS gate inside the window. A record outside
     the window belongs to another trial of the same gate, not to this one."""
-    return [r for r in read_journal(since=start, until=end, results=("observe",))
+    return [r for r in read_journal(since=start, until=end, results=("observe",),
+                                    strict=True)
             if str(r.get("hook")) == stem]
 
 
@@ -123,7 +124,12 @@ def close_due() -> int:
             continue                      # never destroy what we cannot read
         if now < end:
             continue                      # still running
-        hits = observations(stem, start, end)
+        try:
+            hits = observations(stem, start, end)
+        except OSError:
+            print("journal unreadable: trial %s left open, not measured "
+                  "(zero would be a false result)" % stem)
+            continue
         out, n = "", 0
         while True:                   # a second trial of one gate keeps the first report
             out = os.path.join(ensure_dir("awaiting-operator"),

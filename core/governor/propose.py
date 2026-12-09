@@ -59,6 +59,7 @@ from _state import (FOLDERS, ensure_dir, gate_stat, gov_path,  # noqa: E402
 HOOK = "governor-propose"
 FIELDS = ("what", "incident", "blocks", "error_cost", "trial")
 MAX_FIELD = 200
+MAX_RESERVATION = 100     # 2 judges x 2 reservations x 100 = 400 chars at most
 
 
 def parse(text: str):
@@ -101,10 +102,10 @@ def pitch(slug: str, fields: dict, v1, why1: str, v2, why2: str) -> str:
              "Trial: %s" % fields["trial"]]
     judge_line = "Judges: judge-1 %s" % judges.label(v1, why1)
     if v1 and v1.get("reservations"):
-        judge_line += " (reservations: %s)" % " | ".join(r[:MAX_FIELD].replace("\n", " ") for r in v1["reservations"][:2])
+        judge_line += " (reservations: %s)" % " | ".join(r[:MAX_RESERVATION].replace("\n", " ") for r in v1["reservations"][:2])
     judge_line += " / judge-2 %s" % judges.label(v2, why2)
     if v2 and v2.get("reservations"):
-        judge_line += " (reservations: %s)" % " | ".join(r[:MAX_FIELD].replace("\n", " ") for r in v2["reservations"][:2])
+        judge_line += " (reservations: %s)" % " | ".join(r[:MAX_RESERVATION].replace("\n", " ") for r in v2["reservations"][:2])
     lines.append(judge_line)
     if any(v and v["verdict"] == "rejected" for v in (v1, v2)):
         lines.append("Killed by a judge: archived.")
