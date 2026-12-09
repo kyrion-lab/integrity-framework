@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""self-repair tour: the loop detect, repair, prove.
+
+A recipe (tools/self-repair.recettes.json, or the file named by SR_RECETTES) = name, detector, gesture, proof,
+return: bash commands. SR_HOME points at the HOME to heal (default $HOME; the tests point it at a temp dir).
+Detector rc != 0 = a fault; the gesture is played, then the proof: rc 0 = "prouve", otherwise "echec-preuve".
+An alert file $SR_HOME/.claude/self-repair/alerts/<name>.txt with no recipe of that name = "sans-recette"
+(left as it is). Journal: $SR_HOME/.claude/self-repair/journal.jsonl, one line per fault handled; at most 2
+attempts per fault per day. Recipe keys kept in French (nom, detecteur, geste, preuve, copies, retour) so a
+recipe file is portable. Never a recipe: destructive, payable or remote gestures; those stay a human's call.
+"""
+import argparse
+import fcntl
+import glob
+import shlex
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+ap = argparse.ArgumentParser()
+ap.add_argument("action", choices=["tour"])
+ap.parse_args()
+
+home = Path(os.environ.get("SR_HOME") or Path.home())
+env = dict(os.environ, SR_HOME=str(home))
+state = home / ".claude/self-repair"
+journal = state / "journal.jsonl"
+recettes = json.loads(Path(os.environ.get("SR_RECETTES") or Path(__file__).resolve().with_name("self-repair.recettes.json")).read_text(encoding="utf-8"))
+
+
+def rc(cmd):
+    """(code, cause): cause non-empty if the command timed out (code 124)."""
+    p = subprocess.Popen(["bash", "-c", cmd], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    try:
+        return p.wait(timeout=int(os.environ.get("SR_TIMEOUT", "120"))), ""
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, 9)  # the whole group: no descendant keeps writing after the timeout
+        p.wait()
+        return 124, f"timeout {os.environ.get('SR_TIMEOUT', '120')} s"
+
+
+def copies(r):
+    return set(glob.glob(r["copies"].replace("$SR_HOME", glob.escape(str(home))))) if r.get("copies") else set()
+
+
+def essais(panne):
+    try:
+        lignes = journal.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    n = 0
+    for l in lignes:
+        try:
+            e = json.loads(l)
+        except ValueError:
+            continue
+        n += e.get("panne") == panne and str(e.get("ts", "")).startswith(today)
+    return n
+
+
+def plafond(panne):
+    if essais(panne) < 2:
+        return False
+    print(f"plafond       {panne}: 2 attempts today, the alert stays as it is")
+    return True
+
+
+def noter(panne, resultat, **plus):
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    ligne = {"ts": datetime.now().astimezone().isoformat(timespec="seconds"), "panne": panne,
+             "detecte": True, "resultat": resultat, **plus}
+    with journal.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(ligne, ensure_ascii=False) + "\n")
+    print(f"{resultat:13} {panne}")
+
+
+journal.parent.mkdir(parents=True, exist_ok=True)
+verrou = open(journal.with_name(journal.name + ".lock"), "w")
+fcntl.flock(verrou, fcntl.LOCK_EX)  # read-count-play-write one round at a time (cap holds)
+ko = 0
+for r in recettes:
+    code, cause = rc(r["detecteur"])
+    if cause:  # a detector that timed out has not established a fault: no gesture
+        print(f"detecteur-lent {r['nom']}: {cause}, no gesture played")
+        ko = 1
+        continue
+    if code == 0:
+        continue
+    if plafond(r["nom"]):
+        ko = 1
+        continue
+    avant = copies(r)
+    geste, cause = rc(r["geste"])
+    nouvelles = sorted(copies(r) - avant)
+    # return frozen: the exact copy made by THIS repair, never "the newest" at return time
+    if "{copie}" not in r["retour"]:
+        retour = r["retour"]
+    else:
+        retour = r["retour"].replace("{copie}", shlex.quote(nouvelles[-1])) if nouvelles else None
+    if cause:
+        noter(r["nom"], "echec-geste", repare=False, cause=f"geste : {cause}", retour=retour)
+        ko = 1
+        continue
+    preuve, cause = rc(r["preuve"])
+    plus = {"cause": f"preuve : {cause}"} if cause else {}
+    noter(r["nom"], "prouve" if preuve == 0 else "echec-preuve", repare=geste == 0, retour=retour, **plus)
+    ko |= preuve != 0
+
+noms = {r["nom"] for r in recettes}
+for f in sorted((state / "alerts").glob("*.txt")):
+    if f.stem not in noms and not plafond(f.stem):
+        noter(f.stem, "sans-recette", alerte=str(f))
+    ko |= f.stem not in noms
+sys.exit(ko)

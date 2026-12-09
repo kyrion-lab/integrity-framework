@@ -118,6 +118,14 @@ LAYERS = {
         "hooks": [],
         "tests": ["tests/test_watch.py"],
     },
+    "self-repair": {
+        "title": "Self-Repair",
+        "what": "Detects a known fault, plays a reversible repair, and only says \"proved\" when a probe confirms it.",
+        "doc": "docs/self-repair.md",
+        "files": ["tools/self-repair", "tools/self-repair.recettes.json"],
+        "hooks": [],
+        "tests": ["tests/test_self_repair.py"],
+    },
     "judge": {
         "title": "Judge",
         "what": "Before the agent says \"done\", a second model (Codex, read-only) judges the commit or range "

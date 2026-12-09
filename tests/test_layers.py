@@ -138,9 +138,9 @@ class RootInstaller(unittest.TestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), USER)
 
     def test_empty_layer_is_skipped_cleanly(self):
-        r = self.run_sh("self-repair")
+        r = self.run_sh("human-approval")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("layer 16 self-repair: not built yet, skipped", r.stdout)
+        self.assertIn("layer 18 human-approval: not built yet, skipped", r.stdout)
         self.assertEqual(self.settings.read_text(encoding="utf-8"), USER)
         self.assertEqual(sorted(os.listdir(self.home / ".claude")), ["settings.json"])
 

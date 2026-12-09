@@ -22,7 +22,7 @@
     {"number": 14, "slug": "token-budget", "title": "Token Budget",
      "units": ["gate-subagent-ceiling", "gate-relaunch-threshold", "gate-plan-limit"]},
     {"number": 15, "slug": "sentinel", "title": "Sentinel", "units": ["sentinel", "watch"]},
-    {"number": 16, "slug": "self-repair", "title": "Self-Repair", "units": []},
+    {"number": 16, "slug": "self-repair", "title": "Self-Repair", "units": ["self-repair"]},
     {"number": 17, "slug": "loop", "title": "Loop Governor", "units": ["governor"]},
     {"number": 18, "slug": "human-approval", "title": "Human Approval", "units": ["gate-approval"]},
     {"number": 19, "slug": "vault", "title": "Vault", "units": ["vault"]},
