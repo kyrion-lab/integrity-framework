@@ -48,7 +48,6 @@ Exit codes:
 """
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -163,11 +162,16 @@ def max_files() -> int:
     return n if n > 0 else 0
 
 
-def budget_refuses(path: str, cwd: str, session_id: str, limit: int):
+def budget_refuses(path: str, cwd: str, session_id: str, limit: int,
+                   force: bool = False):
     """Record `path` among this session's distinct written files. Returns the
     count already recorded when `path` would be one file too many, else None.
     Read, check and write happen under one lock: two parallel writes must not
-    both squeeze through as the Nth file."""
+    both squeeze through as the Nth file. `force` records the file even past
+    the limit (a stamp let it through: its later rewrites must stay free).
+    Raises on any ledger or lock failure: the caller fails open, journaled.
+    fcntl is imported here, so a budget that is off never needs it."""
+    import fcntl
     target = resolve(path, cwd)
     sid = hashlib.sha256((session_id or "no-session").encode()).hexdigest()[:16]
     folder = os.path.join(STATE_DIR, "scope-write-touched")
@@ -178,13 +182,13 @@ def budget_refuses(path: str, cwd: str, session_id: str, limit: int):
         try:
             with open(ledger, encoding="utf-8") as f:
                 seen = json.load(f)
-            if not isinstance(seen, list):
-                seen = []
-        except (OSError, ValueError):
+        except FileNotFoundError:
             seen = []
+        if not isinstance(seen, list):
+            raise ValueError("ledger is not a list")
         if target in seen:
             return None
-        if len(seen) >= limit:
+        if len(seen) >= limit and not force:
             return len(seen)
         seen.append(target)
         with open(ledger, "w", encoding="utf-8") as f:
@@ -211,16 +215,23 @@ def main() -> None:
         sys.exit(0)
     if in_scope(path, cwd):
         limit = max_files()
+        sid = str(data.get("session_id") or "")
         try:
-            over = budget_refuses(path, cwd, str(data.get("session_id") or ""),
-                                  limit) if limit else None
+            over = budget_refuses(path, cwd, sid, limit) if limit else None
         except Exception:
-            over = None  # a broken ledger never blocks the work
+            # no fcntl, no lock, unreadable or unwritable ledger: the gate
+            # failed, it steps aside and says so
+            gate_stat(HOOK, "fail-open", path=path, check="budget")
+            sys.exit(0)
         if over is None:
             gate_stat(HOOK, "pass")
             sys.exit(0)
         allow = stamp_allows(path, cwd)
         if allow:
+            try:
+                budget_refuses(path, cwd, sid, limit, force=True)
+            except Exception:
+                pass  # the pass-through below is journaled either way
             gate_stat(HOOK, "skip-stamp", path=path, prefix=allow["prefix"],
                       reason=allow["reason"], check="budget")
             sys.exit(0)

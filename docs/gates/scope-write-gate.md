@@ -42,9 +42,12 @@ journals `block` with `check: budget`; rewriting a file already touched in the
 session stays free. The ledger lives under
 `$HARNESS_STATE_DIR/scope-write-touched/`, one file per session, updated under
 a lock. A value that is empty, zero, negative or not an integer means no
-budget, and an unreadable ledger lets the write through (fail-open on the
-detection). A fresh covering stamp lets the extra file through, journaled as
-`skip-stamp` with `check: budget`.
+budget, and a budget that is off never touches the ledger or `fcntl`. When
+the budget is on and the gate itself fails (corrupt or unwritable ledger, no
+lock, no `fcntl`), the write goes through and the journal says `fail-open`
+with `check: budget`. A fresh covering stamp lets the extra file through,
+journaled as `skip-stamp` with `check: budget`; that file is also recorded in
+the ledger, so rewriting it after the stamp expires stays free.
 
 What it does NOT do: it does not count reads, Bash writes (`sed -i`, `>`,
 `tee`), or files outside the perimeter (those are already blocked by the rule
