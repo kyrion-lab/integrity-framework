@@ -107,6 +107,10 @@
           {
             "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/promised-fix-claim-gate.py"
+          },
+          {
+            "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/subagent-ceiling-gate.py"
           }
         ]
       }
