@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/kyrion-lab/integrity-framework/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-956%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-1029%20passing-brightgreen.svg)](tests/)
 [![Dependencies](https://img.shields.io/badge/dependencies-none-informational.svg)](#dependencies)
 
 [kyrion.ca](https://kyrion.ca) · [Quickstart](docs/quickstart.md) · [Install the layers](docs/install-layers.md) · [Install by hand on Claude Code](docs/install-claude-code.md) ·
@@ -106,10 +106,10 @@ bash install.sh --all                       # every layer, in one line
 bash install.sh --desinstaller shell-truth  # remove exactly what that layer added
 ```
 
-Nineteen layers are **shipped**: their units are in this repository, and `install.sh`
+Twenty layers are **shipped**: their units are in this repository, and `install.sh`
 installs them into `~/.claude`. Each unit's tests run in a staging directory before
-the unit is wired. One layer has no unit yet (Self-Repair). `install.sh` names it, prints
-`not built yet, skipped`, and goes on.
+the unit is wired. A layer with no unit would be named by `install.sh`, which prints
+`not built yet, skipped` and goes on; none is in that state on this version.
 "Shipped" means the code is here and its tests pass here. It does not measure what a
 layer will catch in your own sessions. How the installer works, and its limits:
 [docs/install-layers.md](docs/install-layers.md).
@@ -131,7 +131,7 @@ layer will catch in your own sessions. How the installer works, and its limits:
 | 13. Scope Lock (`scope-lock`) | shipped | `gate-scope-write`, `gate-workflow`, `gate-isolated-llm-measure` | An agent writes only inside its own perimeter; a workflow script and a measured LLM run are checked before they start. [Gate doc](docs/gates/scope-write-gate.md). |
 | 14. Token Budget (`token-budget`) | shipped | `gate-subagent-ceiling`, `gate-relaunch-threshold`, `gate-plan-limit` | Past a context or usage threshold, nothing new is launched, so a reserve stays for the operator. [Gate doc](docs/gates/plan-limit-gate.md). |
 | 15. Sentinel (`sentinel`) | shipped | `sentinel`, `watch` | Proves that every wired gate is alive and reports the dead ones; a local panel over the journals. [Doc](docs/sentinel.md). |
-| 16. Self-Repair (`self-repair`) | not built yet | none | Detect, repair, prove. Waits for its proof before a unit is filed here. |
+| 16. Self-Repair (`self-repair`) | shipped | `self-repair` | Detects a known failure, repairs it from a recipe, and proves the repair by running the check again. [Doc](docs/self-repair.md). |
 | 17. Loop Governor (`loop`) | shipped | `governor` | Audits the gates from their journals, and runs a proposed rule as a trial before anyone arms it. [Doc](docs/governor.md). |
 | 18. Human Approval (`human-approval`) | shipped | `gate-approval` | A production, money or destructive command runs only after a signed human approval (panel, readback, optional hardware key). [Gate doc](docs/gates/approval-gate.md). |
 | 19. Vault (`vault`) | shipped | `vault` | API keys live encrypted by age; a gate refuses an agent reading or writing a secret in clear. [Doc](docs/vault.md). |
@@ -329,12 +329,12 @@ kind.
 ```bash
 git clone https://github.com/kyrion-lab/integrity-framework.git
 cd integrity-framework
-python3 -m pytest tests/ -q         # 956 tests, no outbound network, no install
+python3 -m pytest tests/ -q         # 1029 tests, no outbound network, no install
 bash install.sh --all               # then the layers, into ~/.claude
 ```
 
 The last line of `--all` says what it did. On this version it reads
-`19 installed, 1 not built yet: self-repair`.
+`20 installed, 0 not built yet: `.
 To install one layer only, give its slug or its number ([The 20 layers](#the-20-layers)).
 
 Then [**docs/quickstart.md**](docs/quickstart.md): fifteen minutes from clone to
@@ -369,7 +369,6 @@ default.
 
 ### Known limits
 
-- One layer has no unit yet: 16 Self-Repair. `install.sh` skips it.
 - `install.sh` targets Claude Code only. The Pi adapter is installed by hand
   ([docs/install-pi.md](docs/install-pi.md)) and covers fewer guards.
 - The gates fail open. A gate that crashes lets the work through and says so in

@@ -15,7 +15,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parent.parent
 README = Path(os.environ.get("README_UNDER_TEST") or ROOT / "README.md")
 # Counts of the Status column; a change of count is a decision, made here and in the README together.
-EXPECTED_STATUS = {"shipped": 19, "not built yet": 1}
+EXPECTED_STATUS = {"shipped": 20}
 # "N passed" lines that report one test file (CONTRIBUTING.md's worked mutation example), not the whole suite.
 SINGLE_FILE_RUNS = {("CONTRIBUTING.md", "7"), ("CONTRIBUTING.md", "8")}
 NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20, "twenty-one": 21}

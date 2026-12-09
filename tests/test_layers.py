@@ -138,9 +138,19 @@ class RootInstaller(unittest.TestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), USER)
 
     def test_empty_layer_is_skipped_cleanly(self):
-        r = self.run_sh("human-approval")
+        # every layer is built now: a copy of the installer reads a layers.json whose layer 16 has no unit
+        root = self.home / "root"
+        root.mkdir()
+        (root / "install.sh").write_bytes(INSTALL.read_bytes())
+        (root / "tools").symlink_to(ROOT / "tools")
+        table = json.loads((ROOT / "layers.json").read_text(encoding="utf-8"))
+        next(x for x in table["layers"] if x["slug"] == "self-repair")["units"] = []
+        (root / "layers.json").write_text(json.dumps(table), encoding="utf-8")
+        env = dict(os.environ, HOME=str(self.home), PYTHONDONTWRITEBYTECODE="1")
+        r = subprocess.run(["bash", str(root / "install.sh"), "self-repair"], env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=900)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("layer 18 human-approval: not built yet, skipped", r.stdout)
+        self.assertIn("layer 16 self-repair: not built yet, skipped", r.stdout)
         self.assertEqual(self.settings.read_text(encoding="utf-8"), USER)
         self.assertEqual(sorted(os.listdir(self.home / ".claude")), ["settings.json"])
 

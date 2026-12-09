@@ -24,11 +24,10 @@ A unit is one of `tools/publier-couche --list` (a gate hook, or a module such as
 (`tests/test_layers.py` checks it). The README's layer table is the same list
 (`tests/test_readme.py` checks it).
 
-On this version, 19 layers have units. One has none yet: self-repair (it waits
-for its proof). For
-it, install.sh prints `not built yet, skipped` and goes on: it does not fail.
+On this version, all 20 layers have units. For a layer with none,
+install.sh prints `not built yet, skipped` and goes on: it does not fail.
 `--all` ends on one line that says it:
-`19 installed, 1 not built yet: self-repair`.
+`20 installed, 0 not built yet: `.
 
 | # | Slug | Units |
 |--:|:--|:--|
@@ -47,7 +46,7 @@ it, install.sh prints `not built yet, skipped` and goes on: it does not fail.
 | 13 | `scope-lock` | gate-scope-write, gate-workflow, gate-isolated-llm-measure |
 | 14 | `token-budget` | gate-subagent-ceiling, gate-relaunch-threshold, gate-plan-limit |
 | 15 | `sentinel` | sentinel, watch |
-| 16 | `self-repair` | not built yet |
+| 16 | `self-repair` | self-repair |
 | 17 | `loop` | governor |
 | 18 | `human-approval` | gate-approval |
 | 19 | `vault` | vault |
