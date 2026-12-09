@@ -227,6 +227,9 @@ GATES = {
                            [HOOKS + "/_context.py"]),
     "plan-limit": ("PreToolUse", "Agent|Task", "No new sub-agent once a usage bar of the plan reaches the stop "
                    "percentage (default 95), so a reserve stays for the operator and for repair.", []),
+    # layer 18, human approval
+    "approval": ("PreToolUse", "Bash", "A production, money or destructive command runs only after a signed "
+                 "human approval (panel, readback, optional hardware key).", [HOOKS + "/approval-stamp.py"]),
 }
 for _g, (_ev, _m, _what, _extra) in GATES.items():
     _doc = "docs/gates/%s-gate.md" % _g

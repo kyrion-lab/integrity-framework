@@ -84,6 +84,10 @@
           },
           {
             "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/approval-gate.py"
+          },
+          {
+            "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/settings-go-gate.py"
           },
           {
