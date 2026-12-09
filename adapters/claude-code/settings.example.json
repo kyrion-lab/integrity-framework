@@ -122,6 +122,10 @@
           {
             "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/memory-verdict-gate.py"
+          },
+          {
+            "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/memory-neighbors-gate.py"
           }
         ]
       },
