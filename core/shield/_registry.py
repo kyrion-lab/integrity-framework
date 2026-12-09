@@ -43,17 +43,35 @@ def registry_path():
 
 
 def _scalar(raw):
-    """One single-line YAML scalar: quoted string, boolean, or bare text."""
+    """One single-line YAML scalar: quoted string, boolean, or bare text.
+    An unclosed quote is invalid YAML: ValueError, never a guessed value."""
     v = raw.strip()
-    if v[:1] in ("'", '"'):
-        quote = v[0]
-        end = v.find(quote, 1)
-        while end != -1 and quote == "'" and v[end + 1:end + 2] == "'":
-            end = v.find(quote, end + 2)
-        if end == -1:
-            return v[1:]
-        inner = v[1:end]
-        return inner.replace("''", "'") if quote == "'" else inner
+    if v[:1] == "'":
+        out, i = [], 1
+        while i < len(v):
+            if v[i] == "'":
+                if v[i + 1:i + 2] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                return "".join(out)
+            out.append(v[i])
+            i += 1
+        raise ValueError("unclosed single quote")
+    if v[:1] == '"':
+        out, i = [], 1
+        while i < len(v):
+            if v[i] == "\\" and i + 1 < len(v):
+                out.append({"n": "\n", "t": "\t"}.get(v[i + 1], v[i + 1]))
+                i += 2
+                continue
+            if v[i] == '"':
+                return "".join(out)
+            out.append(v[i])
+            i += 1
+        raise ValueError("unclosed double quote")
+    if v.startswith("#"):
+        return ""   # a comment alone is an empty value
     v = v.split(" #", 1)[0].strip()   # trailing comment, unquoted values only
     low = v.lower()
     if low in _TRUE:
@@ -64,11 +82,18 @@ def _scalar(raw):
 
 
 def _mini_yaml(text):
-    """Fallback parser for the registry subset, used when PyYAML is absent."""
-    entries, current = [], None
+    """Fallback parser for the registry subset, used when PyYAML is absent.
+    Only the entries under the top-level `triggers:` key count, as with PyYAML."""
+    entries, current, section = [], None, None
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
+            continue
+        if not line[:1].isspace() and not stripped.startswith("-"):
+            section = stripped.split(":", 1)[0].strip()
+            current = None
+            continue
+        if section != "triggers":
             continue
         item = _ITEM_RE.match(line)
         if item:
@@ -113,7 +138,7 @@ def active_triggers(path=None):
     either one is dead weight: it would arm the reviewer with nothing to say."""
     out = []
     for e in load_triggers(path):
-        if not e.get("active"):
+        if e.get("active") is not True:   # "false" (a string) is not a yes
             continue
         if not e.get("pattern") or not e.get("rule"):
             continue

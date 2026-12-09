@@ -2,8 +2,8 @@
 """shield-inject.py -- layer 1 of the shield: the rule arrives WITH the risk.
 
 UserPromptSubmit hook. It matches the incoming prompt against the active
-patterns of the trigger registry. On the first match it prints the matching
-rule (one or two lines, prefixed `[shield]`) into the turn's context, and it
+patterns of the trigger registry. On a match it prints each matching
+rule (one line each, prefixed `[shield]`) into the turn's context, and it
 ARMS layer 3 by writing a marker under the state directory.
 
 WHY (production post-mortem): the rules this enforces were already written
@@ -48,9 +48,13 @@ sys.path.insert(0, os.path.join(HERE, os.pardir, os.pardir, os.pardir, "core", "
 sys.path.insert(0, os.path.join(HERE, os.pardir, os.pardir, os.pardir, "core", "common"))
 try:
     from _hook import STATE_DIR, gate_stat, read_stdin_json
-    from _registry import active_triggers
 except Exception:
     sys.exit(0)   # no helper, no layer: fail-open before anything else
+try:
+    from _registry import active_triggers
+except Exception:
+    gate_stat("shield-inject", "fail-open", reason="registry-import")
+    sys.exit(0)   # the journal is up: one line per run, even for this one
 
 HOOK = "shield-inject"
 DISABLE_ENV = "HARNESS_SHIELD_INJECT_GATE_DISABLE"
@@ -72,7 +76,22 @@ def agent_name(argv) -> str:
 def marker_path(agent: str) -> str:
     """One marker per role: two panes sharing a state directory must not arm
     each other's reviewer."""
-    return os.path.join(STATE_DIR, "shield", "%s-trigger.json" % agent.lower())
+    # The role is a file NAME, never a path: no separator, no leading dot.
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", agent.lower()).lstrip(".") or "agent"
+    return os.path.join(STATE_DIR, "shield", "%s-trigger.json" % safe)
+
+
+def disarm_stale(agent: str, session_id: str) -> None:
+    """A prompt with no trigger must not inherit the previous turn's marker:
+    drop this session's leftover (an interrupted turn never consumed it)."""
+    path = marker_path(agent)
+    try:
+        with open(path, encoding="utf-8") as f:
+            marker = json.load(f)
+        if isinstance(marker, dict) and marker.get("session_id") == session_id:
+            os.unlink(path)
+    except Exception:
+        pass
 
 
 def matches(prompt: str) -> list:
@@ -121,6 +140,7 @@ def main() -> int:
 
     hits = matches(prompt)
     if not hits:
+        disarm_stale(agent, str(data.get("session_id") or ""))
         gate_stat(HOOK, "pass", agent=agent)
         return 0
 

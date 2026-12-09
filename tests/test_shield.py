@@ -326,5 +326,134 @@ class TestReviewerJudgeIsDisarmed(ShieldBase):
                       "otherwise this test proves nothing")
 
 
+class TestShieldB140(ShieldBase):
+    """Defects found by the Codex judgment of layer 5 (brief 140)."""
+
+    def write_registry(self, text):
+        path = self.state / "reg.yaml"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_b140_fallback_parser_edge_cases(self):
+        mod = registry_module()
+        head = "triggers:\n  - pattern: 'x'\n    rule: 'r'\n    active: true\n"
+        cases = {
+            "entry under another section": "other:\n  - pattern: 'x'\n    rule: 'r'\n    active: true\n",
+            "unclosed quote": "triggers:\n  - pattern: 'demo\n    rule: 'r'\n    active: true\n",
+            "escaped double quote": 'triggers:\n  - pattern: "foo\\"bar"\n    rule: "r"\n    active: true\n',
+            "comment-only value": "triggers:\n  - pattern: 'x'\n    rule: # absent\n    active: true\n",
+            "quoted false": "triggers:\n  - pattern: 'x'\n    rule: 'r'\n    active: \"false\"\n",
+        }
+        self.assertEqual(len(mod.active_triggers(self.write_registry(head))), 1)
+        for label, text in cases.items():
+            with self.subTest(case=label):
+                path = self.write_registry(text)
+                try:
+                    mine = mod.active_triggers(path)
+                except Exception:
+                    mine = "raised"
+                fallback = []
+                try:
+                    fallback = [e for e in mod._mini_yaml(text)
+                                if e.get("active") is True
+                                and e.get("pattern") and e.get("rule")]
+                except ValueError:
+                    pass   # invalid YAML: no entry, like PyYAML's []
+                if label == "escaped double quote":
+                    self.assertEqual([t["pattern"] for t in fallback], ['foo"bar'])
+                else:
+                    self.assertEqual(fallback, [], label)
+                    self.assertEqual(mine, [], label)
+
+    def test_b140_role_name_never_leaves_the_state_dir(self):
+        evil = str(self.state / "victim.txt")
+        Path(evil).write_text("keep", encoding="utf-8")
+        for role in (evil[:-4], "../../escape"):
+            run_hook(INJECT, ["--agent", role],
+                     {"prompt": "where is the deploy config?",
+                      "session_id": "s1"}, self.env)
+        self.assertEqual(Path(evil).read_text(encoding="utf-8"), "keep")
+        self.assertFalse((self.state.parent.parent / "escape-trigger.json").exists())
+        for f in (self.state / "shield").iterdir():
+            self.assertEqual(f.parent, self.state / "shield")
+
+    def test_b140_neutral_prompt_drops_this_sessions_stale_marker(self):
+        self.arm(session="s1")
+        run_hook(INJECT, ["--agent", "builder"],
+                 {"prompt": "summarize the meeting notes", "session_id": "s1"},
+                 self.env)
+        self.assertFalse(self.marker().exists())
+        self.arm(session="other")
+        run_hook(INJECT, ["--agent", "builder"],
+                 {"prompt": "summarize the meeting notes", "session_id": "s1"},
+                 self.env)
+        self.assertTrue(self.marker().exists(), "another session's marker stays")
+
+    def test_b140_registry_import_failure_is_journalled(self):
+        import shutil
+        tree = self.state / "tree"
+        shutil.copytree(HOOKS, tree / "adapters" / "claude-code" / "hooks")
+        shutil.copytree(ROOT / "core" / "common", tree / "core" / "common")
+        (tree / "core" / "shield").mkdir(parents=True)
+        r = run_hook(tree / "adapters" / "claude-code" / "hooks" / "shield-inject.py",
+                     ["--agent", "builder"],
+                     {"prompt": "where is it?", "session_id": "s1"}, self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.last_stat()["result"], "fail-open")
+
+    def test_b140_malformed_verdict_fails_open(self):
+        for fake in ('{"violation": "false"}', "{}", '{"violation": 1}'):
+            with self.subTest(verdict=fake):
+                self.arm()
+                env = dict(self.env, HARNESS_SHIELD_FAKE_VERDICT=fake)
+                r = run_hook(REVIEWER, ["--agent", "builder"],
+                             {"session_id": "s9",
+                              "transcript_path": self.transcript("It is in a.yml.")},
+                             env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.last_stat()["result"], "fail-open")
+
+    def test_b140_reviewer_reads_last_assistant_message(self):
+        self.arm()
+        env = dict(self.env, HARNESS_SHIELD_FAKE_VERDICT=json.dumps(
+            {"violation": True, "rule": "r", "excerpt": "x"}))
+        r = run_hook(REVIEWER, ["--agent", "builder"],
+                     {"session_id": "s9",
+                      "last_assistant_message": "It is in a.yml. Also more."},
+                     env)
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_b140_rubric_matches_inject_ids_and_skips_unselected(self):
+        reg = self.state / "reg.yaml"
+        reg.write_text("triggers:\n  - pattern: 'a'\n    rule: 'No memory slug rule'\n    active: true\n"
+                       "  - pattern: 'b'\n    rule: 'Other rule'\n    memory: other\n    active: false\n",
+                       encoding="utf-8")
+        code = ("import importlib.util as u,sys,json;sys.path.insert(0,%r);"
+                "s=u.spec_from_file_location('r',%r);m=u.module_from_spec(s);"
+                "s.loader.exec_module(m);"
+                "print(json.dumps([m.rubric(['No memory slug rule']),m.rubric([])]))"
+                % (str(HOOKS), str(REVIEWER)))
+        env = dict(os.environ, HARNESS_STATE_DIR=str(self.state),
+                   HARNESS_SHIELD_REGISTRY=str(reg),
+                   HARNESS_SHIELD_RUBRIC=str(self.state / "none.md"))
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                             text=True, env=env, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        named, empty = json.loads(out.stdout)
+        self.assertIn("No memory slug rule", named)
+        self.assertNotIn("Other rule", empty)
+        self.assertNotIn("No memory slug rule", empty)
+
+    def test_b140_unicode_digit_env_falls_back(self):
+        self.arm()
+        env = dict(self.env, HARNESS_SHIELD_FRESHNESS="\u00b2",
+                   HARNESS_SHIELD_FAKE_VERDICT=json.dumps({"violation": False}))
+        r = run_hook(REVIEWER, ["--agent", "builder"],
+                     {"session_id": "s9", "transcript_path": self.transcript("ok")},
+                     env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.last_stat()["result"], "pass")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

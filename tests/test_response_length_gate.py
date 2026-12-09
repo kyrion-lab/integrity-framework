@@ -99,6 +99,41 @@ class TestResponseLengthGate(unittest.TestCase):
                 self.assertEqual(r.stderr, "")
                 self.assertEqual(self.last_stat()["result"], "pass")
 
+    def counted(self, text, ceiling="1000"):
+        """Prose word count the hook journals for this text."""
+        env = dict(self.env, HARNESS_MAX_RESPONSE_WORDS=ceiling)
+        run_hook(json.dumps({"assistant_text": text}), env)
+        return self.last_stat()["words"]
+
+    def test_b140_prose_counting_edges(self):
+        """Each case failed before the b140 fix (judged by Codex)."""
+        cases = (
+            ("tilde fence is code", "Ok\n~~~\nun deux\n~~~", 1),
+            ("double-backtick span holds a backtick", "Ok ``un ` deux``", 1),
+            ("lone pipe line is prose", "| un deux |", 4),
+            ("heading marker is no word", "# Un", 1),
+            ("real table stays free",
+             "Ok\n| a | b |\n|---|---|\n| c | d |", 1),
+        )
+        for label, text, want in cases:
+            with self.subTest(case=label):
+                self.assertEqual(self.counted(text), want)
+
+    def test_b140_unicode_digit_ceiling_falls_back_to_default(self):
+        """'²'.isdigit() is True but int('²') raises: the default 350 applies."""
+        env = dict(self.env, HARNESS_MAX_RESPONSE_WORDS="\u00b2")
+        r = run_hook(words_payload(351), env)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertEqual(self.last_stat()["ceiling"], 350)
+
+    def test_b140_free_kinds_are_really_excluded(self):
+        """Control for the free-evidence test: the prose count must be the
+        short verdict alone, so removing a filter turns this red."""
+        urls = " ".join("https://example.invalid/p/%d" % i for i in range(50))
+        inline = " ".join("`t_%d`" % i for i in range(50))
+        self.assertEqual(self.counted("Short verdict.\n" + urls), 2)
+        self.assertEqual(self.counted("Short verdict.\n" + inline), 2)
+
     def test_loop_guard_lets_a_retry_through(self):
         """stop_hook_active means the turn is already a Stop-hook retry:
         blocking in a loop would freeze the pane."""

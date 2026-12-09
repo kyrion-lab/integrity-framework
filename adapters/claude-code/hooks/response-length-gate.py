@@ -55,9 +55,14 @@ DISABLE_ENV = "HARNESS_RESPONSE_LENGTH_GATE_DISABLE"
 MAX_WORDS_ENV = "HARNESS_MAX_RESPONSE_WORDS"
 MAX_WORDS_DEFAULT = 350
 
-CODE_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
-INLINE_CODE_RE = re.compile(r"`[^`]*`")
-TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+CODE_BLOCK_RE = re.compile(r"(```|~~~).*?\1", re.DOTALL)
+# A run of N backticks closes on the next run of N: ``a ` b`` is ONE segment.
+INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+# A table is two or more consecutive pipe-delimited rows. A lone pipe-delimited
+# line is prose.
+TABLE_RE = re.compile(
+    r"^[ \t]*\|.*\|[ \t]*(?:\n[ \t]*\|.*\|[ \t]*)+", re.MULTILINE)
+HEADING_MARK_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?=\s)", re.MULTILINE)
 URL_RE = re.compile(r"https?://\S+")
 WORD_RE = re.compile(r"[^\s]+")
 
@@ -65,7 +70,7 @@ WORD_RE = re.compile(r"[^\s]+")
 def max_words() -> int:
     """Ceiling from the environment; anything not a positive int is ignored."""
     raw = os.environ.get(MAX_WORDS_ENV, "")
-    if raw.isdigit() and int(raw) > 0:
+    if raw.isascii() and raw.isdigit() and int(raw) > 0:
         return int(raw)
     return MAX_WORDS_DEFAULT
 
@@ -74,7 +79,8 @@ def prose_words(text: str) -> int:
     """Word count of PROSE only: code, table rows and URLs are excluded."""
     t = CODE_BLOCK_RE.sub(" ", text)
     t = INLINE_CODE_RE.sub(" ", t)
-    t = TABLE_ROW_RE.sub(" ", t)
+    t = TABLE_RE.sub(" ", t)
+    t = HEADING_MARK_RE.sub(" ", t)
     t = URL_RE.sub(" ", t)
     return len(WORD_RE.findall(t))
 
