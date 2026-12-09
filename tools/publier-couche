@@ -125,6 +125,22 @@ LAYERS = {
         "skills": [("integrity-judge", "core/judge/SKILL.md")],
         "tests": ["tests/test_judge.py"],
     },
+    "memory-lint": {
+        "title": "Memory lint",
+        "what": "Keeps a file memory honest: dead links, broken sources, notes to re-verify, one-fact note format.",
+        "doc": "docs/memory.md",
+        "files": ["core/memory/memory_lint.py"],
+        "hooks": [],
+        "tests": ["tests/test_memory_lint.py", "tests/_memfix.py", "tests/_memrun.py"],
+    },
+    "gate-memory-neighbors": {
+        "title": "memory-neighbors gate",
+        "what": "When a new memory note is written, hands the agent the 3 closest existing notes (advisory, never blocks).",
+        "doc": "docs/gates/memory-neighbors-gate.md",
+        "files": [HOOKS + "/memory-neighbors-gate.py", "core/memory/memory_lint.py"],
+        "hooks": [("PreToolUse", "Write", "memory-neighbors-gate.py")],
+        "tests": ["tests/test_memory_neighbors_gate.py"],
+    },
 }
 
 LAYERS["judge"]["limits"] = [
