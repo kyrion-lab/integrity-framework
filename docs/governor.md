@@ -8,8 +8,10 @@ everything" degrades into "reads nothing" within a few weeks, and a governance
 nobody reads is theatre with a log file.
 
 The governor is the answer to that, and it is a bandwidth argument before it is
-a safety argument: **everything that reaches the human is short, lived, and has
-already survived two adversarial judges; everything else is silence.**
+a safety argument: **every new proposal that reaches the human is short, lived, and has
+already survived two adversarial judges (the audit page and trial reviews are
+built from the journal and carry lived events instead); everything else is
+silence.**
 
 Silence has to be earned, though. The whole module is built so that no silence
 is ever produced by an absence.
@@ -22,6 +24,7 @@ proposal (five bounded fields, one lived incident)
         judge 1: the local agent CLI, headless, empty cwd, no metered API
         judge 2: a configured HTTP endpoint, a DIFFERENT model family
    -> one `rejected`        : archive/ + ledger line. Silence toward the human.
+                              A rejection wins over an absent judge.
    -> a judge did not speak : pending-judge/ + ledger `judge-unavailable`.
                               NEVER a default yes.
    -> two `viable`          : a pitch of 5 LINES, surfaced to the human.
@@ -45,10 +48,12 @@ load-bearing, and both are structural rather than promised:
 
 - **Different families.** A model grading its own kind is a complacent judge:
   it shares the blind spots it is supposed to find. Two families have two
-  different blind spots, and the union of what they miss is smaller than either
-  one alone. This is why judge 2 is a configurable adapter and not a second
+  different blind spots, and what BOTH miss (the intersection) is smaller than
+  what either misses alone. A veto by either judge is what makes that work. This is why judge 2 is a configurable adapter and not a second
   call to the same CLI. It is on the operator to point it at a genuinely
-  different family; the code cannot verify that, and it says so out loud.
+  different family; the code cannot verify a family. It only refuses the
+  obvious case: the same model id configured for both judges makes judge 2
+  unavailable (`same-model-as-judge-1`).
 - **Independence.** Neither judge ever sees the other's verdict. A judge shown
   a previous opinion anchors on it: you pay twice, you get one opinion, and you
   call it a consensus. The two calls are separate by construction, and the code
@@ -127,6 +132,8 @@ wrong. Guessing a gate's journal stem from its file name, or from a regex over
 its code, wrongly accused four healthy gates in two runs: naming conventions
 vary from one hook to the next. The heuristic that holds is the textual
 presence, in the script's source, of a stem actually OBSERVED in the journal.
+A hook that computes its stem at run time can therefore be reported SILENT
+while it is alive: that line is a question to the operator, not a verdict.
 Its residual error is to miss a truly mute gate, never to accuse a live one --
 which is the right way round, since an audit that cries wolf gets ignored, and
 an ignored audit protects nothing.

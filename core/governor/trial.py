@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta
 
@@ -50,9 +51,19 @@ def trial_path(stem: str) -> str:
     return gov_path("trials", "%s.json" % stem)
 
 
+STEM_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def open_trial(stem: str, days: int) -> int:
     """Create the observation window. The gate reads this file to stay mute."""
+    if not STEM_OK.match(stem) or ".." in stem:
+        print("trial stem must be a plain name (no path, no `..`): %r" % stem)
+        return 1
     ensure_dir("trials")
+    if os.path.exists(trial_path(stem)):
+        print("a trial is already running for %s: not reopened (it would move "
+              "its start and lose its observations)" % stem)
+        return 1
     start = datetime.now()
     record = {"stem": stem,
               "start": start.isoformat(timespec="seconds"),
@@ -105,17 +116,31 @@ def close_due() -> int:
             with open(path, encoding="utf-8") as fh:
                 record = json.load(fh)
             stem, start, end = record["stem"], record["start"], record["end"]
+            if not all(isinstance(x, str) and x for x in (stem, start, end)):
+                raise TypeError("non-string field")
         except (OSError, ValueError, KeyError, TypeError):
             print("trial file unreadable, left in place: %s" % path)
             continue                      # never destroy what we cannot read
         if now < end:
             continue                      # still running
         hits = observations(stem, start, end)
-        out = os.path.join(ensure_dir("awaiting-operator"), "trial-%s.md" % stem)
-        with open(out, "w", encoding="utf-8") as fh:
+        out, n = "", 0
+        while True:                   # a second trial of one gate keeps the first report
+            out = os.path.join(ensure_dir("awaiting-operator"),
+                               "trial-%s%s.md" % (stem, "-%d" % n if n else ""))
+            try:
+                fh = open(out, "x", encoding="utf-8")
+                break
+            except FileExistsError:
+                n += 1
+        with fh:
             fh.write(review(record, hits))
-        os.replace(path, path + ".closed")
         entry = ledger_append(stem, "trial-closed", out, kind="gate-trial")
+        if not entry:
+            os.remove(out)
+            print("ledger write FAILED: trial %s left open, retried next pass" % stem)
+            continue
+        os.replace(path, path + ".closed")
         gate_stat(HOOK, "pass", stem=stem, observations=len(hits),
                   action="close", ledger=entry)
         print("trial closed -> %s (%d observation(s), ledger %s)"

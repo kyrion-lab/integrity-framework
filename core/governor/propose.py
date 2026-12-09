@@ -53,8 +53,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import judges                                                     # noqa: E402
-from _state import (FOLDERS, ensure_dir, gate_stat, ledger_append,  # noqa: E402
-                    now_iso)
+from _state import (FOLDERS, ensure_dir, gate_stat, gov_path,  # noqa: E402
+                    ledger_append, now_iso)
 
 HOOK = "governor-propose"
 FIELDS = ("what", "incident", "blocks", "error_cost", "trial")
@@ -67,8 +67,12 @@ def parse(text: str):
     if not head:
         raise SystemExit("proposal without a `# proposal: slug-in-kebab` header")
     fields = {}
+    # The summary fields live ABOVE the free `detail:` block: that block is
+    # written for the judges, and a `what:` line inside it is prose, not a field.
+    cut = re.search(r"^detail:", text, re.M)
+    top = text[:cut.start()] if cut else text
     for name in FIELDS:
-        found = re.search(r"^%s:\s*(.+)$" % name, text, re.M)
+        found = re.search(r"^%s:[ \t]*(\S.*)$" % name, top, re.M)
         if not found:
             raise SystemExit("missing field: %s" % name)
         value = found.group(1).strip()
@@ -77,8 +81,12 @@ def parse(text: str):
                 "field %s too long (%d > %d): the human pitch protects itself "
                 "at the source" % (name, len(value), MAX_FIELD))
         fields[name] = value
-    touches = re.search(r"^touches:\s*(technical|life)\s*$", text, re.M)
+    touches = re.search(r"^touches:[ \t]*(.*?)\s*$", top, re.M)
     fields["touches"] = touches.group(1) if touches else "technical"
+    if fields["touches"] not in ("technical", "life"):
+        raise SystemExit("touches must be `technical` or `life`, got %r "
+                         "(a typo must not fall back to the lighter class)"
+                         % fields["touches"])
     return head.group(1), fields
 
 
@@ -93,12 +101,14 @@ def pitch(slug: str, fields: dict, v1, why1: str, v2, why2: str) -> str:
              "Trial: %s" % fields["trial"]]
     judge_line = "Judges: judge-1 %s" % judges.label(v1, why1)
     if v1 and v1.get("reservations"):
-        judge_line += " (reservations: %s)" % " | ".join(v1["reservations"][:2])
+        judge_line += " (reservations: %s)" % " | ".join(r[:MAX_FIELD].replace("\n", " ") for r in v1["reservations"][:2])
     judge_line += " / judge-2 %s" % judges.label(v2, why2)
     if v2 and v2.get("reservations"):
-        judge_line += " (reservations: %s)" % " | ".join(v2["reservations"][:2])
+        judge_line += " (reservations: %s)" % " | ".join(r[:MAX_FIELD].replace("\n", " ") for r in v2["reservations"][:2])
     lines.append(judge_line)
-    if v1 is None or v2 is None:
+    if any(v and v["verdict"] == "rejected" for v in (v1, v2)):
+        lines.append("Killed by a judge: archived.")
+    elif v1 is None or v2 is None:
         lines.append("Held: a judge did not speak, so nothing was concluded. "
                      "Configure the missing judge and run this proposal again.")
     elif fields["touches"] == "life":
@@ -141,9 +151,16 @@ def main(argv) -> int:
     v2, why2 = judges.judge_http(text)
     print("  -> %s" % judges.label(v2, why2))
 
-    verdict_path = os.path.join(ensure_dir("verdicts"),
-                                "%s-%s.json" % (slug, stamp))
-    with open(verdict_path, "w", encoding="utf-8") as fh:
+    verdict_path, n = "", 0
+    while True:                       # "x": two runs of one second never share a proof
+        verdict_path = os.path.join(ensure_dir("verdicts"), "%s-%s%s.json"
+                                    % (slug, stamp, "-%d" % n if n else ""))
+        try:
+            fh = open(verdict_path, "x", encoding="utf-8")
+            break
+        except FileExistsError:
+            n += 1
+    with fh:
         json.dump({"slug": slug, "ts": stamp, "touches": fields["touches"],
                    "judge1": v1, "judge1_why": why1,
                    "judge2": v2, "judge2_why": why2,
@@ -151,6 +168,10 @@ def main(argv) -> int:
                   fh, ensure_ascii=False, indent=1)
 
     status = route(v1, v2, fields["touches"])
+    for folder in set(FOLDERS.values()) - {FOLDERS[status]}:
+        stale = os.path.join(gov_path(folder), "%s.md" % slug)
+        if os.path.exists(stale):     # a new verdict supersedes the old queue entry
+            os.remove(stale)
     pitch_path = os.path.join(ensure_dir(FOLDERS[status]), "%s.md" % slug)
     with open(pitch_path, "w", encoding="utf-8") as fh:
         fh.write(pitch(slug, fields, v1, why1, v2, why2))
@@ -162,6 +183,9 @@ def main(argv) -> int:
                         fh.write("- %s: %s\n" % (name, reason))
 
     entry = ledger_append(slug, status, verdict_path)
+    if not entry:
+        print("ledger write FAILED: the decision is NOT recorded (%s)" % verdict_path)
+        return 1
     gate_stat(HOOK, "warn" if status == "judge-unavailable" else "pass",
               slug=slug, status=status, ledger=entry)
     print("%s -> %s (ledger %s)" % (status, pitch_path, entry))

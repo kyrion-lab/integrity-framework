@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,7 +50,36 @@ HOOK = "governor-audit"
 PAGE = gov_path("audit-decisions.md")
 LOG = gov_path("audit-log.jsonl")
 DEFAULT_SETTINGS = "~/.claude/settings.json"
-SCRIPT_IN_COMMAND = re.compile(r"(/\S+\.(?:py|sh))")
+SCRIPT_EXT = (".py", ".sh")
+INTERPRETERS = ("python", "bash", "sh", "dash", "zsh")
+SEPARATORS = {";", "&&", "||", "|", "&"}
+
+
+def scripts_in_command(command: str):
+    """Scripts a hook command RUNS: the script itself, or the first argument
+    of an interpreter, per shell segment. A path that is only an argument of
+    `echo` is not a hook, and a quoted path with spaces stays whole."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return []
+    found, segment = [], []
+    for token in tokens + [";"]:
+        if token not in SEPARATORS:
+            segment.append(token)
+            continue
+        words = [w for w in segment if "=" not in w.split("/")[0]] or segment
+        segment = []
+        if not words:
+            continue
+        head = words[0]
+        if head.endswith(SCRIPT_EXT) and head.startswith("/"):
+            found.append(head)
+        elif os.path.basename(head).startswith(INTERPRETERS):
+            args = [w for w in words[1:] if not w.startswith("-")]
+            if args and args[0].endswith(SCRIPT_EXT) and args[0].startswith("/"):
+                found.append(args[0])
+    return found
 
 
 def settings_files():
@@ -66,12 +96,14 @@ def wired_scripts():
                 data = json.load(fh)
         except (OSError, ValueError):
             continue                 # absent or broken settings: not our call
-        for groups in (data.get("hooks") or {}).values():
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        for groups in (hooks.values() if isinstance(hooks, dict) else []):
             for group in groups if isinstance(groups, list) else []:
-                for hook in group.get("hooks", []):
-                    found = SCRIPT_IN_COMMAND.search(hook.get("command", ""))
-                    if found:
-                        seen.add(found.group(1))
+                inner = group.get("hooks") if isinstance(group, dict) else None
+                for hook in inner if isinstance(inner, list) else []:
+                    command = hook.get("command") if isinstance(hook, dict) else None
+                    if isinstance(command, str):
+                        seen.update(scripts_in_command(command))
     return seen
 
 
@@ -89,6 +121,8 @@ def is_alive(path: str, alive_stems) -> bool:
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             source = fh.read()
+    except FileNotFoundError:
+        return False                 # wired but gone: a broken hook, say so
     except OSError:
         return True                  # unreadable: never accuse without proof
     return any(stem in source for stem in alive_stems)
@@ -155,16 +189,18 @@ def main() -> int:
             os.remove(PAGE)   # the silence must be true: no stale page survives
         print("audit: nothing to decide, every gate is doing its job")
 
+    logged = True
     try:
         with open(LOG, "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"ts": stamp, "exceptions": len(lines),
                                  "events": len(records), "wired": len(wired),
                                  "window_days": days}) + "\n")
     except OSError:
-        pass
+        logged = False
+        print("audit-log write FAILED: the sentinel will not see this run")
     gate_stat(HOOK, "warn" if lines else "pass",
               exceptions=len(lines), events=len(records), wired=len(wired))
-    return 0
+    return 0 if logged else 1
 
 
 if __name__ == "__main__":
