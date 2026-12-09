@@ -126,6 +126,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "WebFetch|WebSearch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/injection-scan.py",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
