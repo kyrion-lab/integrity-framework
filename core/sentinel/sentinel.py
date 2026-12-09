@@ -210,10 +210,9 @@ def journal_key(name):
 
 
 def keys_match(a, b):
-    """Substring match both ways, on names long enough to mean something."""
-    if len(a) < 3 or len(b) < 3:
-        return a == b and bool(a)
-    return a == b or a in b or b in a
+    """Exact match on the normalized key. A substring match let the trace of
+    `alpha-extra` vouch for a dead `alpha-gate.py`."""
+    return bool(a) and a == b
 
 
 def newest_mtime(paths, cap=20000):
@@ -287,7 +286,8 @@ def enumerate_hooks(paths, report):
             for group in groups if isinstance(groups, list) else []:
                 entries = group.get("hooks") if isinstance(group, dict) else None
                 for entry in entries if isinstance(entries, list) else []:
-                    command = (entry.get("command") or "") if isinstance(entry, dict) else ""
+                    command = entry.get("command") if isinstance(entry, dict) else ""
+                    command = command if isinstance(command, str) else ""
                     script, kind = script_of(command)
                     hooks.append({"source": path, "label": label, "event": event,
                                   "command": command, "script": script, "kind": kind})
@@ -306,29 +306,43 @@ def script_of(command):
     inline      the command carries no script (e.g. a plain shell one-liner)
     unresolved  a script path was there but an environment variable in it is
                 unset, so nothing can be verified -- reported, never dropped
+    relative    the script is a relative path: its directory is unknown here,
+                so it is reported, never classified as inline
 
-    The first absolute token is NOT the answer: an interpreter (a venv python,
-    bash) or a data file passed as an argument would win. The script is the
-    first absolute token that is not an interpreter and either ends in .py/.sh
-    or carries the exec bit."""
+    The script is the command word itself, or, behind an interpreter or a
+    wrapper (python, bash, env, timeout...), the first argument that is not an
+    option, a number or an assignment. Later arguments are DATA: in
+    `echo /x/data.py` nothing is executed from /x/data.py."""
     try:
         tokens = shlex.split(command or "")
     except ValueError:
         return (None, "inline")
-    unresolved = False
+    target = None
     for token in tokens:
+        if re.match(r"^\w+=", token):
+            continue
         candidate = resolve(token)
-        if candidate.endswith((".py", ".sh")) and UNEXPANDED_RE.search(candidate):
-            unresolved = True
-            continue
-        if not os.path.isabs(candidate):
-            continue
         base = os.path.basename(candidate)
         if base in INTERPRETERS or PYTHON_RE.match(base):
             continue
-        if candidate.endswith((".py", ".sh")) or os.access(candidate, os.X_OK):
-            return (os.path.normpath(candidate), "script")
-    return (None, "unresolved" if unresolved else "inline")
+        if token.startswith("-") or re.match(r"^[\d.]+[smhd]?$", token):
+            if target is None and tokens and token.startswith("-c"):
+                return (None, "inline")
+            continue
+        target = candidate
+        break
+    if target is None:
+        return (None, "inline")
+    pathlike = "/" in target or target.endswith((".py", ".sh"))
+    if target.endswith((".py", ".sh")) and UNEXPANDED_RE.search(target):
+        return (None, "unresolved")
+    if not pathlike:
+        return (None, "inline")
+    if not os.path.isabs(target):
+        return (None, "relative")
+    if target.endswith((".py", ".sh")) or os.access(target, os.X_OK):
+        return (os.path.normpath(target), "script")
+    return (None, "inline")
 
 
 # --- family: script ---------------------------------------------------------
@@ -366,6 +380,12 @@ def check_scripts(hooks, report):
     """Presence and syntax of everything the settings files point at."""
     seen = set()
     for hook in hooks:
+        if hook["kind"] == "relative":
+            report.note("WARN", "script", hook["command"][:60],
+                        "relative script path (%s): its directory is unknown, "
+                        "presence NOT verified; use an absolute path"
+                        % hook["label"])
+            continue
         if hook["kind"] == "unresolved":
             report.note("SKIP", "script", hook["command"][:60],
                         "unresolved variable in the command (%s): set it before "
@@ -491,11 +511,34 @@ def check_journal(report, freshness_h, activity_paths):
     try:
         with open(GATE_STATS, encoding="utf-8", errors="replace") as f:
             tail = [line for line in f.read().splitlines() if line.strip()][-1]
-        json.loads(tail)
+        rec = json.loads(tail)
+        if not isinstance(rec, dict) or not rec.get("ts") or not rec.get("hook"):
+            raise ValueError("no ts/hook fields")
+        datetime.fromisoformat(rec["ts"])
     except Exception as exc:
-        report.note("FAIL", "journal", name, "last line is not JSON: %s" % exc)
+        report.note("FAIL", "journal", name, "last line is not JSON or not a usable record: %s" % exc)
         return
-    age_h = (time.time() - os.path.getmtime(GATE_STATS)) / 3600.0
+    # The sentinel journals its own run: counting that line (or the file mtime
+    # it bumps) would let two runs vouch for each other. Freshness is the age
+    # of the newest record written by anything else.
+    last_other = None
+    try:
+        with open(GATE_STATS, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                    if rec.get("hook") != "sentinel":
+                        last_other = datetime.fromisoformat(rec["ts"]).timestamp()
+                except Exception:
+                    continue
+    except OSError:
+        pass
+    if last_other is None:
+        report.note("FAIL", "journal", name,
+                    "no record from any hook other than the sentinel itself: "
+                    "nothing proves any gate is alive")
+        return
+    age_h = (time.time() - last_other) / 3600.0
     if age_h < freshness_h:
         report.note("OK", "journal", name,
                     "fresh (%.1f h), last line valid JSON" % age_h)
@@ -532,11 +575,16 @@ def check_coverage(hooks, days, exempt, report):
         path = hook["script"]
         if not path or not os.path.exists(path):
             continue
-        name = os.path.basename(path)
-        if name in done or is_exempt(name, exempt):
+        base = os.path.basename(path)
+        real = os.path.realpath(path)
+        if real in done or is_exempt(base, exempt):
             continue
-        done.add(name)
-        key = journal_key(name)
+        done.add(real)
+        same = {os.path.realpath(h["script"]) for h in hooks
+                if h["script"] and os.path.basename(h["script"]) == base}
+        name = base if len(same) == 1 else os.path.join(
+            os.path.basename(os.path.dirname(path)), base)
+        key = journal_key(base)
         total = sum(count for other, count in seen.items() if keys_match(key, other))
         if total:
             report.note("OK", "coverage", name,
@@ -723,7 +771,9 @@ def main(argv=None):
 
     verdict = report.verdict()
     text = report.text(time.time() - started)
-    write_report(os.path.expanduser(report_dir), text)
+    written = write_report(os.path.expanduser(report_dir), text)
+    if written is None:
+        sys.stderr.write("sentinel: report NOT written to %s\n" % report_dir)
     if not args.quiet:
         sys.stdout.write(text)
     counts = report.counts()
@@ -733,7 +783,9 @@ def main(argv=None):
     gate_stat("sentinel", "observe", verdict=verdict, ok=counts["OK"],
               warn=counts["WARN"], fail=counts["FAIL"], skip=counts["SKIP"],
               hooks=len(hooks), settings=len(paths))
-    return 1 if (args.strict and verdict == "FAIL") else 0
+    if args.strict and (verdict == "FAIL" or written is None):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
