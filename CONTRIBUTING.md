@@ -33,7 +33,7 @@ needs anything more than that to be tested, the change is wrong, not the CI.
 Current state of the suites, for reference:
 
 ```
-696 passed, 371 subtests passed in 192.19s
+702 passed, 371 subtests passed in 192.19s
 ```
 
 ---
@@ -184,6 +184,7 @@ do nothing. The result vocabulary is closed:
 | `pass` | the gate ran, found nothing, allowed |
 | `block` | refused, exit 2 |
 | `deny` | refused by a hard-deny layer (counted with `block` in the audits) |
+| `repair` | the gate rewrote the command and returned it as `updatedInput` (exit 0, no refusal) |
 | `warn` | something was injected or flagged without refusing |
 | `skip-<reason>` | out of scope, exempt, unarmed, or deliberately let through |
 | `observe` | detected exactly as if armed, but blocking nothing (trial mode) |

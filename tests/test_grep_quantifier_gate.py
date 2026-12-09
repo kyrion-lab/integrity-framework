@@ -194,6 +194,46 @@ class TestGrepQuantifierGate(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.last_stat()["result"], "skip-disabled")
 
+    def blocked(self, cmd: str):
+        r = run_hook(bash_payload(cmd), self.env)
+        self.assertEqual(r.returncode, 2, f"{cmd!r}: {r.stdout}")
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.last_stat()["result"], "block")
+
+    def test_partial_repair_is_refused(self):
+        """One dangerous grep repaired, the same grep in a backtick substitution inside double quotes
+        left intact: refuse, never hand back a half-repaired command."""
+        self.blocked("grep -E '%s' a; echo \"`grep -E '%s' b`\"" % (KILLER, KILLER))
+
+    def test_grep_as_literal_argument_is_not_a_command(self):
+        """printf with a literal `grep` argument: never insert `command` among its arguments."""
+        cmd = "printf '%%s\\n' \"a\\\"\" grep -E '%s'" % KILLER
+        self.blocked(cmd)
+
+    def test_quoted_heredoc_operator_is_not_a_heredoc(self):
+        """`<<EOF` inside quotes is text: the grep that follows stays judged."""
+        self.assertEqual(self.repaired("echo '<<EOF'\ngrep -E '%s' f\nEOF\n" % KILLER),
+                         "echo '<<EOF'\ncommand grep -E '%s' f\nEOF\n" % KILLER)
+
+    def test_quoted_hyphen_delimiter_masks_the_body(self):
+        """<<'END-DATA' is a real heredoc: its body is data, never rewritten."""
+        cmd = "cat <<'END-DATA'\ngrep -E '%s' f\nEND-DATA\n" % KILLER
+        r = run_hook(bash_payload(cmd), self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertEqual(self.last_stat()["result"], "pass")
+
+    def test_repair_result_is_in_the_written_vocabulary(self):
+        """The journal value `repair` is part of the closed vocabulary of CONTRIBUTING.md."""
+        text = (HERE.parent / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        self.assertIn("| `repair` |", text)
+
+    def test_doc_does_not_claim_unproven_host_execution(self):
+        """The gate page states what is measured (updatedInput returned), not that the host runs it."""
+        text = (HERE.parent / "docs" / "gates" / "grep-quantifier-gate.md").read_text(encoding="utf-8")
+        self.assertNotIn("the Bash tool runs the rewritten command", text)
+        self.assertIn("not proven", text)
+
     def test_non_bash_tool_ignored(self):
         """Other tools are out of scope: exit 0, allowed, and STILL journaled.
         A gate that stays silent on a path cannot be told apart from a

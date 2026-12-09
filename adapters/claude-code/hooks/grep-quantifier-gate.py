@@ -52,10 +52,9 @@ judged on its own. When the line is unparsable (shlex), a coarse rule applies
 per pipeline stage, deliberately conservative: a false positive costs one
 rewrite, a false negative costs a pane.
 
-Needs a host that honors PreToolUse `updatedInput` for the repair (Claude Code
-does: the Bash tool runs the rewritten command); on a host that ignores it the
-original command would run, so pin the host version or disarm the repair with
-HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR=1 (block only).
+The hook returns PreToolUse `updatedInput` (asserted by the suite). Whether the host RUNS the rewritten
+command depends on the host and is not proven here: if it ignores it, the original command runs. Disarm the
+repair with HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR=1 (block only).
 
 Disarm (one session): HARNESS_GREP_QUANTIFIER_GATE_DISABLE=1
 """
@@ -89,9 +88,26 @@ ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 SAFE_FLAG_RE = re.compile(r"^-[A-Za-z]*[PF]|^--perl-regexp|^--fixed-strings")
 
 
-HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)(\w+)\2")
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)([\w.+-]+)\2")
 # a heredoc fed to the CURRENT shell (eval/source/.) is code, not data
 HEREDOC_CODE_RE = re.compile(r"(^|[\s;&|(])(eval|source|\.)\s")
+
+
+def quoted_flags(cmd: str):
+    """flags[i] is True when cmd[i] sits inside a quoted string (or is escaped outside one)."""
+    flags, q, esc = [], "", False
+    for c in cmd:
+        flags.append(bool(q) or esc)
+        if esc:
+            esc = False
+        elif c == "\\" and q != "'":
+            esc = True
+        elif q:
+            if c == q:
+                q = ""
+        elif c in "'\"":
+            q = c
+    return flags
 
 
 def mask_heredocs(cmd: str) -> str:
@@ -99,8 +115,9 @@ def mask_heredocs(cmd: str) -> str:
     newlines kept, so judging and rewriting see only code.
     Known limit: `$((1<<X))` followed by a line reading exactly X would hide what lies between."""
     res, last, resume = [], 0, 0
+    quoted = quoted_flags(cmd)
     for m in HEREDOC_RE.finditer(cmd):
-        if m.start() < resume or HEREDOC_CODE_RE.search(cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()]):
+        if quoted[m.start()] or m.start() < resume or HEREDOC_CODE_RE.search(cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()]):
             continue
         nl = cmd.find("\n", m.end())
         if nl < 0:
@@ -203,10 +220,14 @@ def raw_pieces(cmd: str):
     out = []
     for a, b in zip(cuts[::2], cuts[1::2] + [len(cmd)]):
         p = cmd[a:b]
-        out.append((a, b, re.search(r"(^|[\s|;&(`])\\?(u?grep|ug)\s", p) is not None
+        out.append((a, b, re.search(r"(?<!command)(^|[\s|;&(`])\\?(u?grep|ug)\s", p) is not None
                     and len(big_quants(p)) >= 2
                     and not re.search(r"(^|\s)-[A-Za-z]*[PF]", p)))
     return masked, out
+
+
+# grep in COMMAND position of a piece: only keywords/assignments may precede it, never an argument
+CMDPOS_RE = re.compile(r"^([\s|&(`]*(?:(?:time|!|if|then|elif|else|while|until|do|\{|[A-Za-z_]\w*=\S*)\s+)*\\?)(u?grep|ug)\s")
 
 
 def repair_raw(cmd: str):
@@ -221,7 +242,7 @@ def repair_raw(cmd: str):
     for a, b, dangerous in pieces:
         if not dangerous:
             continue
-        m = re.search(r"(^|[\s|;&(`])(u?grep|ug)\s", masked[a:b])
+        m = CMDPOS_RE.search(masked[a:b])
         if not m:
             return None
         edits.append(a + m.start(2))
@@ -328,6 +349,8 @@ def main() -> int:
     fix = None
     if os.environ.get("HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR") != "1":
         fix = repair(cmd) or (repair_raw(cmd) if segments(mask_heredocs(cmd)) is None else None)
+    if fix and dangerous_command(fix):
+        fix = None  # partial repair: a dangerous grep survives, refuse rather than hand back half a fix
     if fix:
         gate_stat("grep-quantifier", "repair", cmd=cmd[:120])
         # no permissionDecision: the host's normal permission flow judges the rewritten command

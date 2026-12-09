@@ -71,10 +71,12 @@ rewrite is safe: a grep inside `eval`, a backslash-escaped grep inside a
 backtick substitution, or an unparsable line whose quotes do not pair up. The
 block line in the journal carries the faulty piece (`pattern`, 80 chars max).
 
-The repair needs a host that honors PreToolUse `updatedInput`. Claude Code
-does: the Bash tool runs the rewritten command. On a host that ignores it the
-original command would run unchanged; set
-`HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR=1` there to keep the plain block.
+Measured here: the hook prints PreToolUse `updatedInput` with the rewritten
+command, exit 0, no permissionDecision (asserted by the suite). Whether the host
+then RUNS the rewritten command depends on the host: not proven in this
+repository (no raw host output kept for it, only an unverified claim in a
+comment of the older Maya copy of the gate). Check your host version, or set
+`HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR=1` to keep the plain block.
 
 ## Founding incident
 
