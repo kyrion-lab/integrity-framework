@@ -1,7 +1,7 @@
 # install-supply-gate
 
 PreToolUse gate on `Bash`. Exit 2 = block, fail-open everywhere, every execution logs one line to the
-gate-stats journal (`pass`, `block`, `skip-authorized`, `skip-disabled`, `skip-not-bash`, `fail-open`,
+gate-stats journal (`pass`, `block`, `skip-disabled`, `skip-not-bash`, `fail-open`,
 plus `indeterminate` and `partial` for registry trouble and long package lists).
 
 ## What it blocks
@@ -19,7 +19,9 @@ plus `indeterminate` and `partial` for registry trouble and long package lists).
 - A download that is not piped into a shell (`curl -o file ...`, `curl ... | jq`).
 - Everything when the registry cannot be reached or answers anything but 404 (fail-open, journaled `indeterminate`).
 
-At most 8 package names per command are looked up; more is journaled `partial`.
+At most 8 package names per command are looked up on the network; more is journaled `partial`. The pinned-version
+rule needs no network and is applied to every named package. Strict mode accepts only an exact version: ranges
+(`==2.*`, `^1.0`, `>=1`) are refused. A pip direct reference (`name @ URL`) is a URL and passes.
 
 ## Configuration
 
@@ -27,7 +29,8 @@ At most 8 package names per command are looked up; more is journaled `partial`.
   public ones). Tests point them at a local server.
 - `HARNESS_INSTALL_REQUIRE_PIN=1`: turns on the pinned-version rule.
 - Kill-switch for one session: `HARNESS_INSTALL_SUPPLY_GATE_DISABLE=1`.
-- Sanctioned bypass, written by the human in the command: `# [INSTALL-AUTHORIZED reason=<text>]`.
+- No in-command bypass tag: the command is written by the agent, so a tag in it would prove nothing about
+  the human. The kill-switch above, set by the person before launching, is the only way around.
 
 ## Why
 
@@ -44,6 +47,10 @@ prompts are skipped, so this wall does not depend on the prompt.
   base, version age, look-alike names), see `pi-install-guard`.
 - The command is read as a plain shell line: an install hidden in `bash -c '...'`, `eval` or a script file is not seen.
 - Pip extras and version specifiers are cut at the first operator; names with unusual syntax may be skipped, not judged.
+- **The kill-switch is an environment variable.** An agent that can edit the launcher or the settings that
+  set it can disarm the gate; the gate does not defend against that.
+- Quoted text and `#` comments are read as text, not commands; code hidden in a quoted string that is
+  later executed is not seen.
 - The lookup is a live network call (3 s timeout). An offline machine lets everything through.
 - Without `HARNESS_INSTALL_REQUIRE_PIN=1`, unpinned installs of existing packages are allowed.
 

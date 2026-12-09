@@ -19,8 +19,9 @@ sources, `-r requirements.txt`, any command that names its own registry
 
 Registries (tests point them at a local server): HARNESS_NPM_REGISTRY,
 HARNESS_PYPI_REGISTRY, HARNESS_CRATES_REGISTRY.
-Escape hatch for the human, in the command: [INSTALL-AUTHORIZED reason=<text>]
-Disarm (one session): HARNESS_INSTALL_SUPPLY_GATE_DISABLE=1
+No in-command escape hatch: the command is written by the agent, so a tag inside it would prove no
+human consent. The only way around is set by the person outside the command.
+Disarm (one session, set by the person before launching the agent): HARNESS_INSTALL_SUPPLY_GATE_DISABLE=1
 
 Limits, said out loud: see docs/gates/install-supply-gate.md (no typosquat or
 package-age check, shell hidden in `bash -c`/`eval`/a script is not seen).
@@ -41,7 +42,6 @@ except Exception:
 
 HOOK = "install-supply"
 DISABLE_ENV = "HARNESS_INSTALL_SUPPLY_GATE_DISABLE"
-AUTH_RE = re.compile(r"\[INSTALL-AUTHORIZED\s+reason=[^\]]+\]")
 MAX_PACKAGES = 8
 NPM = os.environ.get("HARNESS_NPM_REGISTRY", "https://registry.npmjs.org").rstrip("/")
 PYPI = os.environ.get("HARNESS_PYPI_REGISTRY", "https://pypi.org/pypi").rstrip("/")
@@ -189,9 +189,6 @@ def main():
         gate_stat(HOOK, "pass")
         return 0
     pattern, detail = hit
-    if AUTH_RE.search(cmd):
-        gate_stat(HOOK, "skip-authorized", pattern=pattern)
-        return 0
     gate_stat(HOOK, "block", pattern=pattern, command=cmd[:120])
     sys.stderr.write(
         "BLOCKED (install-supply gate): %s: %s.\n"
@@ -199,8 +196,8 @@ def main():
         "publish; a download piped into a shell runs code nobody read.\n"
         "Do this instead: check the exact package name in the registry, pin an exact version "
         "(name@1.2.3, name==1.2.3), or download the script to a file, read it, then run it.\n"
-        "If the human operator really wants it, they add the tag [INSTALL-AUTHORIZED reason=...] "
-        "to the command. Session kill-switch: %s=1\n" % (pattern, detail, DISABLE_ENV)
+        "If the human operator really wants it, they run the install themselves or restart the session "
+        "with %s=1 set in their own environment.\n" % (pattern, detail, DISABLE_ENV)
     )
     return 2
 
