@@ -23,6 +23,16 @@ Environment:
                              HARNESS_WRITE_SCOPE=~/work/research:~/.harness/memory:/tmp
 - HARNESS_SCOPE_WRITE_STAMP  one-shot bypass stamp written by scope-stamp.py
                              (default: $HARNESS_STATE_DIR/scope-write.stamp)
+- HARNESS_WRITE_MAX_FILES    optional budget: at most N DISTINCT files written
+                             per session, even inside the perimeter. Unset,
+                             empty or not a positive integer: no budget.
+
+WHY the budget (second post-mortem): the operator pointed at ONE empty slot on
+ONE page ("put an image here"); the agent generalized it to 25 pages plus the
+build script, without asking. Every one of those files sat inside the agent's
+perimeter, so a perimeter alone let all of it through. A task that touches one
+file and a task that touches 26 are different tasks; the budget makes the
+26th file a question instead of a side effect.
 
 The stamp is the sanctioned exception: posted AFTER an explicit human GO, it
 opens ONE path prefix for 30 minutes, the reason is mandatory, and every
@@ -38,6 +48,8 @@ Exit codes:
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import sys
@@ -141,6 +153,45 @@ def stamp_allows(path: str, cwd: str):
         return None
 
 
+def max_files() -> int:
+    """The distinct-file budget, or 0 for none. Anything that is not a
+    positive integer is no budget: fail-open on the detection."""
+    try:
+        n = int(os.environ.get("HARNESS_WRITE_MAX_FILES", "").strip())
+    except ValueError:
+        return 0
+    return n if n > 0 else 0
+
+
+def budget_refuses(path: str, cwd: str, session_id: str, limit: int):
+    """Record `path` among this session's distinct written files. Returns the
+    count already recorded when `path` would be one file too many, else None.
+    Read, check and write happen under one lock: two parallel writes must not
+    both squeeze through as the Nth file."""
+    target = resolve(path, cwd)
+    sid = hashlib.sha256((session_id or "no-session").encode()).hexdigest()[:16]
+    folder = os.path.join(STATE_DIR, "scope-write-touched")
+    os.makedirs(folder, exist_ok=True)
+    ledger = os.path.join(folder, sid + ".json")
+    with open(ledger + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(ledger, encoding="utf-8") as f:
+                seen = json.load(f)
+            if not isinstance(seen, list):
+                seen = []
+        except (OSError, ValueError):
+            seen = []
+        if target in seen:
+            return None
+        if len(seen) >= limit:
+            return len(seen)
+        seen.append(target)
+        with open(ledger, "w", encoding="utf-8") as f:
+            json.dump(seen, f)
+    return None
+
+
 def main() -> None:
     if os.environ.get(DISABLE_ENV) == "1":
         gate_stat(HOOK, "skip-disabled")
@@ -159,8 +210,39 @@ def main() -> None:
         gate_stat(HOOK, "skip-no-path")
         sys.exit(0)
     if in_scope(path, cwd):
-        gate_stat(HOOK, "pass")
-        sys.exit(0)
+        limit = max_files()
+        try:
+            over = budget_refuses(path, cwd, str(data.get("session_id") or ""),
+                                  limit) if limit else None
+        except Exception:
+            over = None  # a broken ledger never blocks the work
+        if over is None:
+            gate_stat(HOOK, "pass")
+            sys.exit(0)
+        allow = stamp_allows(path, cwd)
+        if allow:
+            gate_stat(HOOK, "skip-stamp", path=path, prefix=allow["prefix"],
+                      reason=allow["reason"], check="budget")
+            sys.exit(0)
+        gate_stat(HOOK, "block", path=path, check="budget", limit=limit)
+        sys.stderr.write(
+            "BLOCKED (scope-write gate): file budget for this session reached.\n"
+            f"  target: {path}\n"
+            f"  {over} distinct file(s) already written, budget "
+            f"HARNESS_WRITE_MAX_FILES={limit}; this one would be number "
+            f"{over + 1}.\n"
+            "A task that grows past its declared size is a different task. "
+            "Widening it silently is how one requested change becomes "
+            "25 unrequested ones.\n"
+            "Do this instead: finish within the files already touched (rewrites "
+            "of those stay free), or say what the extra file is for and get an "
+            "explicit human GO, then:\n"
+            f"  python3 {STAMP_CLI} <prefix> --reason '...'\n"
+            "(30-minute window, ONE prefix, journaled as skip-stamp.)\n"
+            "Raise the budget for good instead: HARNESS_WRITE_MAX_FILES.\n"
+            f"Session kill-switch: {DISABLE_ENV}=1\n"
+        )
+        sys.exit(2)
     allow = stamp_allows(path, cwd)
     if allow:
         gate_stat(HOOK, "skip-stamp", path=path, prefix=allow["prefix"],

@@ -34,6 +34,22 @@ Matching is deliberate, with no way around it by spelling:
 Out of scope, and logged as such: any other tool (`skip-out-of-scope`) and a
 payload carrying no path at all (`skip-no-path`).
 
+### Optional: a distinct-file budget
+
+`HARNESS_WRITE_MAX_FILES=N` (unset by default) caps how many DISTINCT files a
+session may write, inside the perimeter too. The (N+1)th new file blocks and
+journals `block` with `check: budget`; rewriting a file already touched in the
+session stays free. The ledger lives under
+`$HARNESS_STATE_DIR/scope-write-touched/`, one file per session, updated under
+a lock. A value that is empty, zero, negative or not an integer means no
+budget, and an unreadable ledger lets the write through (fail-open on the
+detection). A fresh covering stamp lets the extra file through, journaled as
+`skip-stamp` with `check: budget`.
+
+What it does NOT do: it does not count reads, Bash writes (`sed -i`, `>`,
+`tee`), or files outside the perimeter (those are already blocked by the rule
+above). It counts per session id, so a new session starts from zero.
+
 ## Founding incident
 
 A research-role agent drifted twice in the same week into work that belonged
@@ -50,6 +66,22 @@ A memory note saying "stay in your lane" already existed. It lost, in the same
 session it was loaded. That is the argument for a gate rather than one more
 reminder: effectiveness must not depend on the model's good will, so a write
 outside the perimeter is exit 2, not a WARN one can talk past.
+
+A second incident is why the budget exists. The operator pointed at ONE empty
+slot on ONE page ("put an image here"); the agent generalized it to 25 pages
+plus the build script, without asking. Every one of those files sat inside its
+perimeter, so the perimeter alone let all of it through, and undoing it took
+the rest of the day.
+
+## Known limits
+
+- The gate sees the Write, Edit, MultiEdit and NotebookEdit tools only. A
+  write made through the shell (`sed -i`, redirection, a script) is invisible
+  to it, for the perimeter and the budget alike.
+- The budget is per session id and per resolved path. It does not know what a
+  "task" is: one session running two tasks shares one budget.
+- Fail-open: a broken helper, an unreadable payload or an unreadable ledger
+  lets the write through.
 
 ## Legitimate exception path
 
@@ -74,6 +106,9 @@ outside the perimeter is exit 2, not a WARN one can talk past.
   `HARNESS_SCOPE_WRITE_STAMP` (default `$HARNESS_STATE_DIR/scope-write.stamp`).
   The trade-off is deliberate: the hard criterion becomes "good will plus a
   dated trace plus a short window" rather than "good will" alone.
+- **The budget is too small for the real task.** Raise
+  `HARNESS_WRITE_MAX_FILES`, or post a stamp after a human GO for the extra
+  files. Rewrites of files already touched never count twice.
 - **Session kill-switch.** `HARNESS_SCOPE_WRITE_GATE_DISABLE=1` lets a hit
   through and journals it as `skip-disabled`, so routing around the gate is
   visible after the fact rather than silent.
