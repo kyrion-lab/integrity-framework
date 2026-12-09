@@ -7,11 +7,15 @@ a measurement. This gate reads the final message; if it states a result and the
 last LOOKBACK transcript events hold no verification command (a test run, a
 curl, a status, a diff, a listing...), it says so.
 
-Default: WARN (message on stderr, exit 0). HARNESS_CLAIM_EVIDENCE_BLOCK=1 makes
-it exit 2 so the agent must show the output or reword. A second Stop in a row
+Default: WARN (`systemMessage` JSON on stdout, exit 0: the user sees it, the
+agent does not; stderr is dropped by the host on exit 0). HARNESS_CLAIM_EVIDENCE_BLOCK=1 makes
+it exit 2 (message on stderr, which the agent does receive) so it must show
+the output or reword. Evidence = a Bash call that STARTS with a verification
+verb and whose result came back without error. A second Stop in a row
 (`stop_hook_active`) always passes, so it can never loop. Fail-open everywhere.
 Disarm (one session): HARNESS_CLAIM_EVIDENCE_GATE_DISABLE=1
 """
+import json
 import os
 import re
 import sys
@@ -34,22 +38,27 @@ CLAIM_RE = re.compile(
     r"\b(?:"
     r"(?:is|are|now|it's)\s+(?:fixed|working|live|deployed|green|resolved)"
     r"|(?:fixed|resolved|deployed|shipped|verified|confirmed|validated)\s*[.!:]"
+    r"|^\s*(?:fixed|resolved|deployed|shipped|verified|confirmed|validated)\s*$"
     r"|all\s+(?:tests?|checks?)\s+(?:pass|passed|green)|tests?\s+(?:pass|passed|are\s+green)"
     r"|\d+\s*/\s*\d+\s+(?:tests?\s+)?pass(?:ed|ing)?|\d+\s+(?:tests?\s+)?pass(?:ed|ing)\b"
     r"|works\s+(?:now|correctly|as\s+expected)"
     r"|(?:c'est|ça\s+marche|ca\s+marche)\s+(?:corrigé|réglé|réparé|fait|bon)"
     r"|corrigé|réparé|déployé|tous\s+les\s+tests\s+passent"
     r")",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
+NEGATION_RE = re.compile(r"\b(?:no|not|never|none|zero|aucun|aucune|pas|jamais)\b|n't|\b0\s+(?:tests?|checks?)", re.IGNORECASE)
+SENTENCE_END_RE = re.compile(r"[.!?;\n]")
 
 # A command that measures something. Deliberately broad: the gate asks "did you
 # look at all", not "was the look the right one".
 EVIDENCE_RE = re.compile(
-    r"\b(?:pytest|unittest|py_compile|bash\s+-n|npm\s+(?:run\s+)?test|cargo\s+test|go\s+test|make\s+test"
+    r"^(?:\w+=\S*\s+)*(?:sudo\s+)?(?:python3?\s+-m\s+)?(?:pytest|unittest|py_compile|bash\s+-n|npm\s+(?:run\s+)?test|cargo\s+test|go\s+test|make\s+test"
     r"|curl|systemctl\s+(?:status|is-active)|journalctl|git\s+(?:diff|status|log|show)"
     r"|diff|grep|cat|head|tail|ls|stat|wc|sha256sum|test\s+-[fde])\b"
 )
+SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;|\n]")
+FAILED_OUTPUT_RE = re.compile(r"command not found|permission denied|no such file or directory", re.IGNORECASE)
 
 CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
@@ -68,16 +77,54 @@ def final_text(data, events):
     return ""
 
 
+def _is_evidence_command(cmd):
+    return any(EVIDENCE_RE.search(seg.strip()) for seg in SEGMENT_SPLIT_RE.split(cmd or ""))
+
+
+def _result_text(block):
+    c = block.get("content")
+    if isinstance(c, list):
+        return "\n".join(x.get("text", "") for x in c if isinstance(x, dict))
+    return c if isinstance(c, str) else ""
+
+
 def has_evidence(events):
-    for ev in events[-LOOKBACK:]:
+    """A Bash call whose command starts with a verification verb AND whose
+    tool_result came back, not flagged is_error, not 'not found / denied'."""
+    window = events[-LOOKBACK:]
+    results = {}
+    for ev in window:
+        content = (ev.get("message") or {}).get("content")
+        for b in content if isinstance(content, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                results[b.get("tool_use_id")] = b
+    for ev in window:
         if ev.get("type") != "assistant":
             continue
         content = (ev.get("message") or {}).get("content")
         for b in content if isinstance(content, list) else []:
-            if (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"
-                    and EVIDENCE_RE.search((b.get("input") or {}).get("command", ""))):
+            if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"):
+                continue
+            if not _is_evidence_command((b.get("input") or {}).get("command", "")):
+                continue
+            r = results.get(b.get("id"))
+            if r and not r.get("is_error") and not FAILED_OUTPUT_RE.search(_result_text(r)):
                 return True
     return False
+
+
+def find_claim(text):
+    """First claim not negated earlier in its own sentence ("No tests passed")."""
+    for m in CLAIM_RE.finditer(text):
+        head = text[:m.start()]
+        ends = list(SENTENCE_END_RE.finditer(head))
+        sentence_head = head[ends[-1].end():] if ends else head
+        if NEGATION_RE.search(sentence_head) or re.match(r"\s*0\s", m.group(0)):
+            continue
+        if NEGATION_RE.search(m.group(0)):
+            continue
+        return m
+    return None
 
 
 def main():
@@ -88,13 +135,17 @@ def main():
     if data.get("stop_hook_active"):
         gate_stat(HOOK, "skip-stop-active")
         sys.exit(0)
-    events = load_transcript(data.get("transcript_path"), limit=200)
+    tp = data.get("transcript_path")
+    events = load_transcript(tp, limit=200)
+    if not (tp and os.path.isfile(tp)) and not events:
+        gate_stat(HOOK, "skip-no-transcript")  # cannot verify: fail-open, never refuse blind
+        sys.exit(0)
     text = final_text(data, events)
     if not text:
         gate_stat(HOOK, "skip-no-text")
         sys.exit(0)
     text = QUOTE_RE.sub("", INLINE_CODE_RE.sub("", CODE_FENCE_RE.sub("", text)))
-    m = CLAIM_RE.search(text)
+    m = find_claim(text)
     if not m:
         gate_stat(HOOK, "pass")
         sys.exit(0)
@@ -104,10 +155,11 @@ def main():
     msg = ("claim-evidence-gate: the final message states a result (\"%s\") but no verification "
            "command ran in the recent past. Run the check and show its real output, or reword "
            "without claiming the result. (Disarm for this session: %s=1.)" % (m.group(0), DISABLE_ENV))
-    print(msg, file=sys.stderr)
     if os.environ.get(BLOCK_ENV) == "1":
+        print(msg, file=sys.stderr)
         gate_stat(HOOK, "block", pattern=m.group(0))
         sys.exit(2)
+    print(json.dumps({"systemMessage": msg}))
     gate_stat(HOOK, "warn", pattern=m.group(0))
     sys.exit(0)
 

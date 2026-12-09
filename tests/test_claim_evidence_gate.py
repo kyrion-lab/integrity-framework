@@ -17,9 +17,14 @@ HERE = Path(__file__).resolve().parent
 HOOK = HERE.parent / "adapters" / "claude-code" / "hooks" / "claim-evidence-gate.py"
 
 
-def bash_event(cmd):
-    return {"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "name": "Bash", "id": "t1", "input": {"command": cmd}}]}}
+def bash_event(cmd, output="ok", is_error=False, result=True):
+    """A Bash call and, unless result=False, its tool_result, as two events."""
+    evs = [{"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "Bash", "id": "t1", "input": {"command": cmd}}]}}]
+    if result:
+        evs.append({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": output, "is_error": is_error}]}})
+    return evs
 
 
 class TestClaimEvidenceGate(unittest.TestCase):
@@ -58,12 +63,54 @@ class TestClaimEvidenceGate(unittest.TestCase):
     def test_claim_without_check_only_warns_by_default(self):
         r = self.run_stop("All tests pass.")
         self.assertEqual(r.returncode, 0)
-        self.assertIn("claim-evidence-gate", r.stderr)
         self.assertEqual(self.last_result(), "warn")
 
+    def test_warning_reaches_the_user_on_stdout_json(self):
+        # Claude Code drops stderr on exit 0; systemMessage on stdout is what it shows.
+        r = self.run_stop("All tests pass.")
+        self.assertIn("claim-evidence-gate", json.loads(r.stdout)["systemMessage"])
+
     def test_claim_after_a_test_run_passes(self):
-        r = self.run_stop("The bug is fixed.", [bash_event("python3 -m pytest tests -q")], self.BLOCK)
+        r = self.run_stop("The bug is fixed.", bash_event("python3 -m pytest tests -q"), self.BLOCK)
         self.assertEqual((r.returncode, self.last_result()), (0, "pass-evidenced"))
+
+    def test_command_that_only_mentions_the_verb_is_not_evidence(self):
+        r = self.run_stop("The bug is fixed.", bash_event("echo pytest"), self.BLOCK)
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_command_that_could_not_run_is_not_evidence(self):
+        r = self.run_stop("The bug is fixed.", bash_event("pytest", "bash: pytest: Permission denied"), self.BLOCK)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.run_stop("The bug is fixed.", bash_event("pytest", "boom", is_error=True), self.BLOCK)
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_call_without_result_is_not_evidence(self):
+        r = self.run_stop("The bug is fixed.", bash_event("pytest", result=False), self.BLOCK)
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_verb_after_cd_or_python_m_is_evidence(self):
+        for cmd in ("cd /tmp/x && python3 -m pytest -q", "FOO=1 pytest tests", "ls | wc -l"):
+            r = self.run_stop("The bug is fixed.", bash_event(cmd), self.BLOCK)
+            self.assertEqual(r.returncode, 0, cmd)
+
+    def test_unreadable_transcript_fails_open(self):
+        payload = {"transcript_path": str(self.root / "nope.jsonl"), "last_assistant_message": "The bug is fixed."}
+        env = dict(os.environ, HARNESS_GATE_STATS=str(self.stats), HARNESS_CLAIM_EVIDENCE_BLOCK="1")
+        r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                           capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.last_result(), "skip-no-transcript")
+
+    def test_bare_fixed_is_a_claim(self):
+        for t in ("Fixed", "Done and fixed\nFixed\n", "deployed"):
+            r = self.run_stop(t, env_extra=self.BLOCK)
+            self.assertEqual(r.returncode, 2, t)
+
+    def test_failure_statements_are_not_claims(self):
+        for t in ("No tests passed.", "0 tests passed.", "Not all tests pass.",
+                  "It is still not working. No checks passed."):
+            r = self.run_stop(t, env_extra=self.BLOCK)
+            self.assertEqual(r.returncode, 0, t)
 
     def test_text_without_claim_passes(self):
         r = self.run_stop("I looked at the file and will change it next.", env_extra=self.BLOCK)
