@@ -30,6 +30,11 @@ class TestPgrepSelfGate(unittest.TestCase):
         self.assertEqual(repaired("pgrep -f tools/bench"), "pgrep -f '[t]ools/bench'")
         self.assertEqual(repaired("while pgrep -f 'x/y'; do sleep 1; done"), "while pgrep -f '[x]/y'; do sleep 1; done")
 
+    def test_blocks_after_command_substitution_semicolon(self):
+        # b140 l2c: `);` was one punctuation token, so segments() never cut after `$(...)`
+        r = run('P=$(printf x); pgrep -f "$P"')
+        self.assertEqual((r.returncode, r.stdout.strip()), (2, ""))
+
     def test_blocks_when_not_repairable(self):
         r = run("pkill -f '.foo'")
         self.assertEqual((r.returncode, r.stdout.strip()), (2, ""))
