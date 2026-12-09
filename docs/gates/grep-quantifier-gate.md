@@ -1,10 +1,11 @@
 # grep-quantifier-gate
 
-PreToolUse gate on `Bash`. Exit 2 = block, fail-open everywhere, every
-execution logs one line to the gate-stats journal (`pass`, `block`,
-`fail-open`, `skip-disabled`).
+PreToolUse gate on `Bash`. It repairs first and blocks only when no safe
+rewrite exists. Exit 2 = block, fail-open everywhere, every execution logs one
+line to the gate-stats journal (`pass`, `repair`, `block`, `fail-open`,
+`skip-disabled`, `skip-not-bash`).
 
-## What it blocks
+## What it catches
 
 A Bash command whose shell segment invokes a BARE `grep` (or `ugrep`, `ug`,
 or an `eval` carrying one) with **2 or more bounded quantifiers** (`{m,n}` or
@@ -43,10 +44,37 @@ system GNU grep:
   ugrep fallback, measured at 11 MB on the killer pattern
 - a single bounded quantifier, or quantifiers below the magnitude threshold
 
-When the command line is unparsable (`shlex` raises on an unclosed quote), the
-gate falls back to a coarse whole-line rule and still blocks. That is the
-opposite trade-off from most gates, on purpose: here a false positive costs one
-rewrite, a false negative costs a whole session.
+Heredoc bodies are data (stdin of another process, which gets the healthy
+GNU grep): they are masked before judging and never edited, unless the heredoc
+feeds the current shell (`eval`, `source`, `.`). An unquoted newline counts as
+`;`, so a grep on a later line of a multi-line command is judged on its own.
+
+When the command line is unparsable (`shlex` raises, for example on `\"`
+inside double quotes or on an unclosed quote), the gate falls back to a coarse
+rule applied per pipeline stage: two greps with one big quantifier each are not
+glued into one false positive. That fallback still leans towards catching: here
+a false positive costs one rewrite, a false negative costs a whole session.
+
+## Repair, then block
+
+A caught command is first **repaired**: the bare `grep` (or `'grep'`,
+`\grep`, `ugrep`, `ug`) at the dangerous command position becomes
+`command grep`, the system GNU grep (3.5 MB on the killer pattern). The gate
+returns the rewritten command as PreToolUse `updatedInput` with exit 0 and
+**no** `permissionDecision`, so the host's normal permission flow still judges
+the rewritten command. Logged `repair`. Only the command word changes:
+arguments, quotes, substitutions (`` `…` ``, `$(…)`) and heredoc bodies stay
+byte for byte.
+
+It **blocks** (exit 2, message with the measured rewrites) when no mechanical
+rewrite is safe: a grep inside `eval`, a backslash-escaped grep inside a
+backtick substitution, or an unparsable line whose quotes do not pair up. The
+block line in the journal carries the faulty piece (`pattern`, 80 chars max).
+
+The repair needs a host that honors PreToolUse `updatedInput`. Claude Code
+does: the Bash tool runs the rewritten command. On a host that ignores it the
+original command would run unchanged; set
+`HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR=1` there to keep the plain block.
 
 ## Founding incident
 
@@ -74,3 +102,15 @@ that keep the same match.
   character classes instead of two overlapping `.{m,n}`.
 - Session kill-switch (deliberate, logged as `skip-disabled`):
   `HARNESS_GREP_QUANTIFIER_GATE_DISABLE=1`.
+
+## Known limits
+
+- The repair rewrites `ugrep` and `ug` into `command grep` too: GNU grep reads
+  most of the same options, but an ugrep-only option would then fail loudly
+  (an error, never a dead session).
+- A line reading exactly `X` after an arithmetic shift `$((1<<X))` is taken for
+  the end of a heredoc, and what lies between is not judged.
+- On an unparsable line, a quote left open (`it's`) is not masked, so a
+  separator inside it still cuts a stage.
+- The rule reads the command text only: a pattern built at run time (`grep -E
+  "$P"`) is not seen.

@@ -39,10 +39,23 @@ PROVEN INNOCENT (trial 1, must NOT be blocked):
 
 Rule: inside a shell segment whose command is a bare grep (or an eval carrying
 one), 2 or more bounded quantifiers {m,n} or \\{m,n\\} of magnitude
->= MAGNITUDE_THRESHOLD, without -P nor -F → BLOCK exit 2, with the measured
-safe rewrites. When the line is unparsable (shlex), a coarse whole-line rule
-applies, deliberately conservative: a false positive costs one rewrite, a
-false negative costs a pane.
+>= MAGNITUDE_THRESHOLD, without -P nor -F → the command is dangerous.
+  - REPAIR first: the gate rewrites the bare `grep` into `command grep` (the
+    system GNU grep, measured 3.5 MB) and returns it as PreToolUse
+    `updatedInput`, with no permissionDecision, so the host's normal permission
+    flow judges the rewritten command. Logged `repair`.
+  - BLOCK exit 2, with the measured safe rewrites, when no mechanical rewrite is
+    safe (eval, or an unparsable line whose quotes do not pair up).
+Heredoc bodies are data (stdin of another process): masked before judging and
+never edited. Unquoted newlines count as `;`, so a grep on a later line is
+judged on its own. When the line is unparsable (shlex), a coarse rule applies
+per pipeline stage, deliberately conservative: a false positive costs one
+rewrite, a false negative costs a pane.
+
+Needs a host that honors PreToolUse `updatedInput` for the repair (Claude Code
+does: the Bash tool runs the rewritten command); on a host that ignores it the
+original command would run, so pin the host version or disarm the repair with
+HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR=1 (block only).
 
 Disarm (one session): HARNESS_GREP_QUANTIFIER_GATE_DISABLE=1
 """
@@ -76,6 +89,37 @@ ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 SAFE_FLAG_RE = re.compile(r"^-[A-Za-z]*[PF]|^--perl-regexp|^--fixed-strings")
 
 
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)(\w+)\2")
+# a heredoc fed to the CURRENT shell (eval/source/.) is code, not data
+HEREDOC_CODE_RE = re.compile(r"(^|[\s;&|(])(eval|source|\.)\s")
+
+
+def mask_heredocs(cmd: str) -> str:
+    """Heredoc bodies are stdin data (a child shell has GNU grep, innocent): blank them with 'x', same offsets,
+    newlines kept, so judging and rewriting see only code.
+    Known limit: `$((1<<X))` followed by a line reading exactly X would hide what lies between."""
+    res, last, resume = [], 0, 0
+    for m in HEREDOC_RE.finditer(cmd):
+        if m.start() < resume or HEREDOC_CODE_RE.search(cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()]):
+            continue
+        nl = cmd.find("\n", m.end())
+        if nl < 0:
+            continue
+        pos = nl + 1
+        while pos <= len(cmd):
+            end = cmd.find("\n", pos)
+            end = len(cmd) if end < 0 else end
+            line = cmd[pos:end].lstrip("\t") if m.group(1) else cmd[pos:end]
+            if line == m.group(3):
+                res.append(cmd[last:nl + 1] + re.sub(r"[^\n]", "x", cmd[nl + 1:pos]))
+                last = resume = pos
+                break
+            if end >= len(cmd):
+                break
+            pos = end + 1
+    return "".join(res) + cmd[last:]
+
+
 def big_quants(text: str):
     out = []
     for m in QUANT_RE.finditer(text):
@@ -85,10 +129,26 @@ def big_quants(text: str):
     return out
 
 
+def newlines_as_semicolons(cmd: str) -> str:
+    """Unquoted newlines become `;` (same offsets): shlex swallows them as blanks, so a grep on a later line
+    would be glued to the first command and never judged."""
+    out, q = [], ""
+    for i, c in enumerate(cmd):
+        if q:
+            if c == q and not (q == '"' and cmd[i - 1] == "\\"):
+                q = ""
+        elif c in "'\"":
+            q = c
+        elif c == "\n" and cmd[i - 1:i] != "\\":
+            c = ";"
+        out.append(c)
+    return "".join(out)
+
+
 def segments(cmd: str):
     """Shell segments, quotes respected. None when unparsable → fallback."""
     try:
-        lex = shlex.shlex(cmd, posix=False, punctuation_chars=True)
+        lex = shlex.shlex(newlines_as_semicolons(cmd), posix=False, punctuation_chars=True)
         toks = list(lex)
     except ValueError:
         return None
@@ -131,22 +191,122 @@ def dangerous_segment(seg) -> bool:
     return len(big_quants(" ".join(rest))) >= 2
 
 
-def dangerous_command(cmd: str) -> bool:
+def raw_pieces(cmd: str):
+    """Unparsable line: (masked text, [(start, end, dangerous)]) per pipeline stage, complete quotes masked at
+    equal offsets. Judged per stage, not on the whole line: two separate greps with one big quantifier each are
+    innocent. Quantifiers are counted on the original piece.
+    Known limit: a quote left open (`it's`) is not masked, so a separator inside it still cuts."""
+    masked = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", lambda m: "x" * len(m.group(0)), cmd)
+    cuts = [0]
+    for m in re.finditer(r";|&&|\n|\|(?!\|)(?=\s*(?:cut|head|tail|sort|uniq|wc|awk|sed|tr|xargs|tee|grep|ugrep|ug)\b)", masked):
+        cuts += [m.start(), m.end()]
+    out = []
+    for a, b in zip(cuts[::2], cuts[1::2] + [len(cmd)]):
+        p = cmd[a:b]
+        out.append((a, b, re.search(r"(^|[\s|;&(`])\\?(u?grep|ug)\s", p) is not None
+                    and len(big_quants(p)) >= 2
+                    and not re.search(r"(^|\s)-[A-Za-z]*[PF]", p)))
+    return masked, out
+
+
+def repair_raw(cmd: str):
+    """`command grep` on an unparsable line, only when the rewrite cannot touch data: no heredoc body in the way,
+    and every quote of the line pairs up (the masked text holds none), so the grep word is in command position,
+    not inside a string. Most such lines are unparsable only because non-posix shlex cannot read `\\"` inside
+    double quotes."""
+    masked, pieces = raw_pieces(mask_heredocs(cmd))
+    if re.search(r"['\"]", masked):
+        return None
+    edits = []
+    for a, b, dangerous in pieces:
+        if not dangerous:
+            continue
+        m = re.search(r"(^|[\s|;&(`])(u?grep|ug)\s", masked[a:b])
+        if not m:
+            return None
+        edits.append(a + m.start(2))
+    for at in reversed(edits):
+        cmd = cmd[:at] + "command " + cmd[at:]
+    return cmd if edits else None
+
+
+def window(text: str) -> str:
+    """The faulty piece for the journal (80 chars max), cut around its first big quantifier."""
+    text = " ".join(text.split())
+    q = next((m.start() for m in QUANT_RE.finditer(text) if big_quants(m.group(0))), 0)
+    return text[max(0, q - 30):][:80] if len(text) > 80 else text
+
+
+def dangerous_piece(cmd: str):
+    """The first piece that kills ugrep (str), or None. Heredoc bodies are not judged."""
+    cmd = mask_heredocs(cmd)
     segs = segments(cmd)
     if segs is None:
-        # unparsable: coarse whole-line rule, deliberately conservative
-        return (re.search(r"(^|[\s|;&(`])\\?(u?grep|ug)\s", cmd) is not None
-                and len(big_quants(cmd)) >= 2
-                and not re.search(r"(^|\s)-[A-Za-z]*[PF]", cmd))
-    if any(dangerous_segment(s) for s in segs):
-        return True
+        # unparsable: coarse rule per pipeline stage, deliberately conservative
+        return next((window(cmd[a:b]) for a, b, d in raw_pieces(cmd)[1] if d), None)
+    for s in segs:
+        if dangerous_segment(s):
+            return window(" ".join(s))
     # safety net: `backtick substitution` — non-posix shlex does not isolate it
     # as a segment
     for m in re.finditer(r"`([^`]+)`", cmd):
-        sub = segments(m.group(1))
-        if sub and any(dangerous_segment(s) for s in sub):
-            return True
-    return False
+        for s in segments(m.group(1)) or []:
+            if dangerous_segment(s):
+                return window(" ".join(s))
+    return None
+
+
+def dangerous_command(cmd: str) -> bool:
+    return dangerous_piece(cmd) is not None
+
+
+def repair(cmd: str):
+    """The command with `command grep` at each dangerous command position, or None (the block stays).
+    A heredoc body is data: judged and edited around, never inside."""
+    data = mask_heredocs(cmd)
+    try:
+        data = newlines_as_semicolons(data)
+        toks = list(shlex.shlex(data, posix=False, punctuation_chars=True))
+    except ValueError:
+        return None
+    pos, segs, cur = 0, [], []
+    for t in toks:
+        at = data.find(t, pos)
+        if at < 0:
+            return None
+        pos = at + len(t)
+        if t in SEPARATORS:
+            if cur:
+                segs.append(cur)
+                cur = []
+        else:
+            cur.append((t, at))
+    if cur:
+        segs.append(cur)
+    edits = []
+    for seg in segs:
+        if not dangerous_segment([t for t, _ in seg]):
+            continue
+        i = 0
+        while i < len(seg) and (seg[i][0] in KEYWORDS or ASSIGN_RE.match(seg[i][0])
+                                or seg[i][0].strip("\\`") == ""):
+            i += 1
+        head, at = seg[i]
+        if head.strip("'\"").lstrip("\\`") not in GREP_CMDS:
+            return None  # eval: no safe mechanical rewrite
+        # a backtick opening a substitution stays (`out=\`grep` -> `out=\`command grep`); a backslash goes
+        start = at + len(head) - len(head.lstrip("`"))
+        j = i - 1
+        while j >= 0 and set(seg[j][0]) == {"\\"}:  # the lone backslash before grep
+            start = seg[j][1]
+            j -= 1
+        edits.append((start, at + len(head)))
+    if not edits:
+        return None
+    out = cmd
+    for a, b in reversed(edits):
+        out = out[:a] + "command grep" + out[b:]
+    return out
 
 
 def main() -> int:
@@ -165,8 +325,17 @@ def main() -> int:
     if not dangerous_command(cmd):
         gate_stat("grep-quantifier", "pass")
         return 0
+    fix = None
+    if os.environ.get("HARNESS_GREP_QUANTIFIER_GATE_NO_REPAIR") != "1":
+        fix = repair(cmd) or (repair_raw(cmd) if segments(mask_heredocs(cmd)) is None else None)
+    if fix:
+        gate_stat("grep-quantifier", "repair", cmd=cmd[:120])
+        # no permissionDecision: the host's normal permission flow judges the rewritten command
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                                 "updatedInput": {**data["tool_input"], "command": fix}}}))
+        return 0
     # an uninstrumented gate is a stillborn invisible gate (post-mortem, v1)
-    gate_stat("grep-quantifier", "block", cmd=cmd[:120])
+    gate_stat("grep-quantifier", "block", cmd=cmd[:120], pattern=dangerous_piece(cmd) or "")
     sys.stderr.write(
         "BLOCKED (ugrep quantifier gate, measured): this command contains a "
         "`grep` with 2 or more bounded quantifiers of magnitude >= 10. In the "
