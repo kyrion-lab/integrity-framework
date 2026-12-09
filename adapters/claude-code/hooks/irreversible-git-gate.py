@@ -122,7 +122,10 @@ def git_call(seg, cwd):
 
 def push_reason(args):
     # A dry run changes no remote ref, whatever else is on the line.
-    if any(a == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in args):
+    # unless a later option cancels it (--no-dry-run).
+    sim = [i for i, a in enumerate(args) if a == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a)]
+    off = [i for i, a in enumerate(args) if a == "--no-dry-run"]
+    if sim and sim[-1] > (off[-1] if off else -1):
         return None
     for a in args:
         if a.startswith("--force-with-lease") or a == "--force-if-includes":

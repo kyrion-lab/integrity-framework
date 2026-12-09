@@ -63,6 +63,12 @@ class TestIrreversibleGitGate(unittest.TestCase):
                 self.assertEqual(r.stderr, "")
                 self.assertEqual(self.last_stat()["result"], "pass")
 
+    def test_push_dry_run_cancelled_by_no_dry_run_is_refused(self):
+        r = self.run_cmd("git push --dry-run --no-dry-run --force origin main")
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.run_cmd("git push --dry-run --force origin main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_push_dry_run_passes_even_with_force(self):
         for cmd in ("git push --dry-run --force origin main", "git push -n --force origin main",
                     "git push --force --dry-run origin main", "git push -nf origin main",

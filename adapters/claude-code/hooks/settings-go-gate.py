@@ -40,6 +40,7 @@ Disarm (one session): HARNESS_SETTINGS_GO_GATE_DISABLE=1
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shlex
@@ -150,6 +151,48 @@ def segments(cmd: str):
     return segs
 
 
+def _consts(node) -> list[str]:
+    return [n.value for n in ast.walk(node)
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and "\n" not in n.value]
+
+
+def _write_call_paths(node: ast.Call) -> list[str]:
+    """Constant paths of ONE call when that call writes a file, else []."""
+    f = node.func
+    name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+    mod = f.value.id if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else ""
+    if name == "open" and not (isinstance(f, ast.Attribute) and mod not in ("io", "codecs")):
+        mode = node.args[1] if len(node.args) > 1 else next(
+            (k.value for k in node.keywords if k.arg == "mode"), None)
+        if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and re.search(r"[wax+]", mode.value):
+            return _consts(node.args[0]) if node.args else []
+        return []
+    if name in ("write_text", "write_bytes"):
+        return _consts(node)
+    if mod == "shutil" and name in ("copy", "copy2", "copyfile", "move", "copytree") or \
+            mod == "os" and name in ("replace", "rename"):
+        dest = node.args[1] if len(node.args) > 1 else next(
+            (k.value for k in node.keywords if k.arg in ("dst", "dest")), None)
+        return _consts(dest) if dest is not None else []
+    return []
+
+
+def python_write_targets(args: list[str], prog: str) -> list[str]:
+    """Paths an inline interpreter line writes. Python is read as a syntax tree,
+    one call at a time; anything else, or code that does not parse, falls back
+    to the prudent rule: a write hint anywhere plus every .json path named."""
+    code = next((args[k + 1] for k, a in enumerate(args[:-1]) if a == "-c"), None)
+    if prog.startswith("python") and code is not None:
+        try:
+            tree = ast.parse(code)
+        except (SyntaxError, ValueError):
+            tree = None
+        if tree is not None:
+            return [c for n in ast.walk(tree) if isinstance(n, ast.Call) for c in _write_call_paths(n)]
+    text = " ".join(args)
+    return re.findall(r"[\w.~/-]+\.json", text) if WRITES.search(text) else []
+
+
 def bash_write_targets(cmd: str) -> list[str]:
     """Paths the command WRITES: redirection, tee, copy/move destination,
     in-place sed/perl, truncate, and any path named next to an inline
@@ -178,10 +221,7 @@ def bash_write_targets(cmd: str) -> list[str]:
                                              for a in args):
             out += pos
         elif prog in INTERP:
-            # The write hint must sit in the same statement as the path it hits.
-            for stmt in re.split(r"[;\n]", " ".join(seg)):
-                if WRITES.search(stmt):
-                    out += re.findall(r"[\w.~/-]+\.json", stmt)
+            out += python_write_targets(seg[i + 1:], prog)
     return out
 
 

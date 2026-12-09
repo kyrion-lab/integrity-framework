@@ -90,3 +90,14 @@ the human operator, not for the model.
 - **Session kill-switch.** `HARNESS_SETTINGS_GO_GATE_DISABLE=1` lets a hit
   through and journals it as `skip-disabled`, so routing around the gate is
   visible after the fact rather than silent.
+
+## Known limits
+
+- The Bash detection is heuristic, not a shell interpreter. It reads the line
+  as tokens and, for inline Python, as a syntax tree one call at a time.
+- Known false refusal: `echo hello\ world '>' <settings>` is read as a
+  redirection although the `>` is quoted (an escaped space makes the two
+  tokenisations differ in length, so the quote is not recognised). Use the
+  GO stamp described below if you hit it.
+- A write disguised beyond the forms above can pass. The gate reduces the
+  risk, it does not remove it.

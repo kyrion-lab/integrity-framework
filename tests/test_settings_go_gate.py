@@ -317,6 +317,17 @@ class TestSettingsGoGate(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         r = self.bash(f"python3 -c \"open('{s}','w').write('{{}}')\"")
         self.assertEqual(r.returncode, 2, r.stderr)
+    def test_bash_python_write_is_read_per_call_even_over_several_lines(self):
+        """Python is parsed as a tree: a multi-line write_text is seen, a read inside a write elsewhere is not."""
+        s = f"{self.conf}/settings.json"
+        multi = (f"python3 -c \"from pathlib import Path\nPath(\n  '{s}'\n).write_text(\n  '{{}}'\n)\"")
+        r = self.bash(multi)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        r = self.bash(f"python3 -c \"open('{self.cwd}/notes.txt','w').write(open('{s}').read())\"")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f"python3 -c \"open('{s}','w').write('{{}}')\"")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
