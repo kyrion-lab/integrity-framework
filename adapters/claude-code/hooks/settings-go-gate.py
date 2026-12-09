@@ -113,6 +113,9 @@ SEPARATORS = {"|", "||", "&&", ";", ";;", "&", "(", ")", "\n"}
 PREFIXES = {"sudo", "command", "env", "nohup", "nice", "time"}
 DEST_LAST = {"cp", "mv", "install", "ln", "rsync"}
 INTERP = {"python", "python3", "node", "perl", "ruby"}
+REDIRECTS = (">", ">>", ">|", "&>")
+OPERATORS = SEPARATORS | set(REDIRECTS)
+QUOTED = "\x00"  # prefix of an operator-looking word that was quoted
 WRITES = re.compile(r"open\([^)]*['\"][wax]\+?['\"]|write_text|write_bytes|json\.dump\(|\.write\(|"
                     r"writeFileSync|writeFile\(|os\.replace|os\.rename|shutil\.(?:copy|move)")
 
@@ -124,8 +127,16 @@ def segments(cmd: str):
         lex.whitespace = " \t\r"
         lex.wordchars += ":+@%,^{}[]$"
         toks = list(lex)
+        # Same line read without quote removal: an operator that is still bare
+        # there was unquoted; a quoted one is a plain word, not a redirection.
+        raw = shlex.shlex(cmd, posix=False, punctuation_chars=True)
+        raw.whitespace = " \t\r"
+        raw.wordchars += ":+@%,^{}[]$"
+        rawtoks = list(raw)
     except ValueError:
         return None
+    if len(rawtoks) == len(toks):
+        toks = [QUOTED + t if t in OPERATORS and r != t else t for t, r in zip(toks, rawtoks)]
     segs, cur = [], []
     for t in toks:
         if t in SEPARATORS:
@@ -149,7 +160,7 @@ def bash_write_targets(cmd: str) -> list[str]:
     out: list[str] = []
     for seg in segs:
         for k, t in enumerate(seg[:-1]):
-            if t in (">", ">>", ">|", "&>"):
+            if t in REDIRECTS:
                 out.append(seg[k + 1])
         i = 0
         while i < len(seg) and (seg[i] in PREFIXES or re.match(r"^[A-Za-z_]\w*=", seg[i])):
@@ -157,7 +168,7 @@ def bash_write_targets(cmd: str) -> list[str]:
         if i >= len(seg):
             continue
         prog = os.path.basename(seg[i])
-        args = [a for a in seg[i + 1:] if a not in (">", ">>", ">|", "&>")]
+        args = [a for a in seg[i + 1:] if a not in REDIRECTS]
         pos = [a for a in args if not a.startswith("-")]
         if prog in ("tee", "truncate"):
             out += pos
@@ -166,8 +177,11 @@ def bash_write_targets(cmd: str) -> list[str]:
         elif prog in ("sed", "perl") and any(re.match(r"^-[a-zA-Z]*i", a) or a.startswith("--in-place")
                                              for a in args):
             out += pos
-        elif prog in INTERP and WRITES.search(cmd):
-            out += [a for a in re.findall(r"[\w.~/-]+\.json", " ".join(seg))]
+        elif prog in INTERP:
+            # The write hint must sit in the same statement as the path it hits.
+            for stmt in re.split(r"[;\n]", " ".join(seg)):
+                if WRITES.search(stmt):
+                    out += re.findall(r"[\w.~/-]+\.json", stmt)
     return out
 
 
@@ -198,7 +212,11 @@ def main() -> None:
         sys.exit(0)
     cwd = data.get("cwd") or os.getcwd()
     if tool == "Bash":
-        hits = [t for t in bash_write_targets((data.get("tool_input") or {}).get("command") or "")
+        command = (data.get("tool_input") or {}).get("command") or ""
+        if segments(command) is None:
+            gate_stat(HOOK, "fail-open")
+            sys.exit(0)  # unparsable line: pass, journaled, never block blindly
+        hits = [t for t in bash_write_targets(command)
                 if is_protected(t, cwd)]
         path = hits[0] if hits else ""
     else:

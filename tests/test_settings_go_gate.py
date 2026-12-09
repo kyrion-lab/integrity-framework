@@ -292,6 +292,31 @@ class TestSettingsGoGate(unittest.TestCase):
         """An unbalanced quote cannot be read: pass rather than block blindly."""
         r = self.bash(f"echo 'oops > {self.conf}/settings.json")
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.last_stat()["result"], "fail-open")
+
+    def test_bash_quoted_redirect_sign_is_not_a_redirection(self):
+        """A `>` inside quotes is a word: echoing it names no write target."""
+        s = f"{self.conf}/settings.json"
+        r = self.bash(f"echo '>' {s}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f'echo ">>" {s}')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f"echo x > {s}")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_bash_write_hint_is_tied_to_its_own_segment_and_path(self):
+        """A python read of the settings file then a python write elsewhere passes."""
+        s = f"{self.conf}/settings.json"
+        read_then_other = (f"python3 -c \"print(open('{s}').read())\" ; "
+                           f"python3 -c \"open('{self.cwd}/notes.txt','w').write('x')\"")
+        r = self.bash(read_then_other)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        same_call = (f"python3 -c \"d=open('{s}').read(); "
+                     f"open('{self.cwd}/notes.txt','w').write(d)\"")
+        r = self.bash(same_call)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.bash(f"python3 -c \"open('{s}','w').write('{{}}')\"")
+        self.assertEqual(r.returncode, 2, r.stderr)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -6,8 +6,7 @@ WHY (production post-mortem): an operator moved an agent to a mode where the
 vendor's permission classifier no longer runs. That classifier had stopped
 real mistakes before; nothing local took its place for the irreversible git
 gestures. This gate is that local wall: hooks still run when permission
-prompts are skipped. On the reference machine it refused 21 calls between
-2026-11-08 and 2026-12-07 (its own journal).
+prompts are skipped. Its refusals are counted in the gate-stats journal.
 
 What it refuses:
 - `git push` that rewrites or deletes a remote ref: --force, -f (alone or in
@@ -122,6 +121,9 @@ def git_call(seg, cwd):
 
 
 def push_reason(args):
+    # A dry run changes no remote ref, whatever else is on the line.
+    if any(a == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", a) for a in args):
+        return None
     for a in args:
         if a.startswith("--force-with-lease") or a == "--force-if-includes":
             continue

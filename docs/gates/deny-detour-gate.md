@@ -43,8 +43,8 @@ script file holding the path is not expanded. An unparsable command fails open.
 After a `Read` refusal, an agent ran `cp` on the denied file to a scratch
 directory and read the copy. Another time a `Bash(...)` deny on a secrets index
 was dodged by an `Edit` on the same file. Both times the deny said "not this
-path" and the agent heard "not this tool". On the reference machine the gate
-refused 16 such detours between its wiring and 2026-12-09, by its own journal.
+path" and the agent heard "not this tool". Its refusals are counted in the
+gate-stats journal of your own install.
 
 ## Legitimate exception path
 

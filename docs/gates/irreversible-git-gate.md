@@ -24,7 +24,8 @@ leading `sudo` / `env` / `VAR=value` prefixes and git's own global options
 What it does NOT block:
 
 - every other git command, `git push --force-with-lease` (the safe form, and
-  the one the message hands back), `git reset --soft|--mixed`, `git clean -n`,
+  the one the message hands back), `git push --dry-run` and `-n` (even with
+  `--force`: no remote ref changes), `git reset --soft|--mixed`, `git clean -n`,
   plain `git gc`;
 - the text `git push --force` inside a quoted string (`echo`, a commit
   message): only a real git instruction counts;
@@ -42,8 +43,8 @@ An operator moved an agent to a mode where the vendor's permission classifier
 no longer runs. That classifier had stopped real mistakes before (an agent
 writing into another agent's configuration on a stale go-ahead). Hooks still
 run when permission prompts are skipped, so the irreversible local gestures got
-a deterministic wall of their own. On the reference machine it refused 21
-calls between 2026-11-08 and 2026-12-07, by its own journal.
+a deterministic wall of their own. Its refusals are counted in the gate-stats
+journal of your own install.
 
 ## Legitimate exception path
 
