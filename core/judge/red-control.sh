@@ -3,7 +3,8 @@
 # from the codex command must turn test_sandbox_read_only_is_passed red. Exit 0 = the test caught it.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d)" || { echo "red control: mktemp failed" >&2; exit 2; }
+[ -n "$tmp" ] || exit 2
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/judge"
 ln -s "$here/../common" "$tmp/common"

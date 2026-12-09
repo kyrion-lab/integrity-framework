@@ -206,6 +206,48 @@ class JudgeTest(unittest.TestCase):
             self.assertIn(needle, matter)
         self.assertIsNone(self.journal()[-1]["commit"])
 
+    def test_defauts_zero_or_count_mismatch_is_unreadable(self):
+        self.assertEqual(self.run_judge("HEAD", answer="VERDICT=DEFAUTS 0\n").returncode, 3)
+        self.assertEqual(self.run_judge("HEAD", answer="1. only one\nVERDICT=DEFAUTS 2\n").returncode, 3)
+
+    def test_ok_under_item_without_space_is_unreadable(self):
+        self.assertEqual(self.run_judge("HEAD", answer="1.A real defect\nVERDICT=OK\n").returncode, 3)
+
+    def test_failed_codex_never_prints_verdict_ok_on_stdout(self):
+        r = self.run_judge("HEAD", answer="VERDICT=OK\n", mode="fail")
+        self.assertEqual(r.returncode, 3)
+        self.assertNotIn("VERDICT=OK", r.stdout)
+
+    def test_crlf_matter_is_measured_in_bytes(self):
+        big = self.tmp / "crlf.txt"
+        big.write_bytes(b"x" * 99 + b"\r\n" * 3000 + b"y" * 404000)  # 410099 bytes on disk (over the cap), 407099 once CRLF is folded
+        r = self.run_judge(str(big), answer="VERDICT=OK\n")
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_codex_not_executable_is_rc_3_without_trace(self):
+        (self.bin / "codex").write_text("#!/no/such/interpreter\n")
+        r = self.run_judge("HEAD", answer="VERDICT=OK\n")
+        self.assertEqual(r.returncode, 3)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_answer_path_masked_in_journal(self):
+        secret = "sk-ABCDEFGHIJKLMNOP1234567890"
+        self.jdir = self.tmp / secret
+        self.run_judge("HEAD", answer="VERDICT=OK\n")
+        self.assertNotIn(secret, (self.jdir / "jobs.jsonl").read_text())
+
+    def test_red_control_refuses_when_mktemp_fails(self):
+        rc = ROOT / "core" / "judge" / "red-control.sh"
+        r = subprocess.run(["bash", str(rc)], capture_output=True, text=True, timeout=60,
+                           env={"PATH": os.environ["PATH"], "TMPDIR": str(self.tmp / "absent")})
+        self.assertEqual(r.returncode, 2, r.stderr)
+
+    def test_skill_range_example_quotes_its_placeholders(self):
+        text = (ROOT / "core" / "judge" / "SKILL.md").read_text()
+        for line in text.splitlines():
+            if line.strip().startswith("integrity-judge") and "<" in line:
+                self.assertNotRegex(line, r"(^|\s)<[^>]*>")  # a bare <x> is a shell redirection
+
 
 if __name__ == "__main__":
     unittest.main()
