@@ -76,9 +76,35 @@ def forget_file(db, path):
 
 # --- transcripts ------------------------------------------------------------
 
+def torn(line):
+    """True for a last line still being written: no newline and not valid JSON.
+    The reader must stop BEFORE it and not remember a position after it, or the
+    completed line is later read from its middle."""
+    if line.endswith(b"\n"):
+        return False
+    try:
+        json.loads(line)
+        return False
+    except Exception:
+        return True
+
+
+def session_id_for(db, path, agent):
+    """Session id of a transcript: its file stem, unless another file already
+    owns that stem (two roots can both hold a `s.jsonl`)."""
+    row = db.execute("SELECT id FROM sessions WHERE path=?", (path,)).fetchone()
+    if row:
+        return row[0]
+    stem = os.path.splitext(os.path.basename(path))[0]
+    taken = db.execute("SELECT path FROM sessions WHERE id=?", (stem,)).fetchone()
+    if not taken or taken[0] == path:
+        return stem
+    return "%s~%s" % (agent, stem)
+
+
 def index_transcript(db, path, agent, from_offset, from_seq):
     """Read `path` from `from_offset`. Returns (new_offset, last_seq)."""
-    session_id = os.path.splitext(os.path.basename(path))[0]
+    session_id = session_id_for(db, path, agent)
     counts = {"user": 0, "assistant": 0, "tool": 0, "unreadable": 0}
     models, title = set(), None
     first_ts = last_ts = None
@@ -91,8 +117,13 @@ def index_transcript(db, path, agent, from_offset, from_seq):
             line = fh.readline()
             if not line:
                 break
+            if torn(line):
+                fh.seek(offset)
+                break
             try:
                 event = json.loads(line)
+                if not isinstance(event, dict):
+                    raise ValueError("not an object")
             except Exception:
                 counts["unreadable"] += 1
                 continue
@@ -157,7 +188,10 @@ def index_transcript(db, path, agent, from_offset, from_seq):
 def purge_session(db, path):
     """Remove a transcript from the index. Used when the file shrank, when it
     disappeared, and when it entered the exclusion list."""
-    session_id = os.path.splitext(os.path.basename(path))[0]
+    row = db.execute("SELECT id FROM sessions WHERE path=?", (path,)).fetchone()
+    if not row:
+        return                  # nothing indexed from THIS path: never touch a
+    session_id = row[0]         # session another file holds under the same stem
     db.execute("DELETE FROM messages WHERE session_id=?", (session_id,))
     db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
     db.execute("DELETE FROM analyses WHERE session_id=?", (session_id,))
@@ -173,6 +207,9 @@ def index_journal(db, path, scope, from_offset):
             offset = fh.tell()
             line = fh.readline()
             if not line:
+                break
+            if torn(line):
+                fh.seek(offset)
                 break
             try:
                 rec = json.loads(line)
@@ -191,6 +228,14 @@ def index_journal(db, path, scope, from_offset):
             "INSERT INTO gate_events(src, ts, hook, result, tool, session_id, cwd, "
             "scope, extra) VALUES(?,?,?,?,?,?,?,?,?)", batch)
     return end
+
+
+def drop_journal_events(db, path):
+    """Delete the events of one journal by literal prefix: `_` and `%` in a
+    path are not wildcards."""
+    prefix = path + ":"
+    db.execute("DELETE FROM gate_events WHERE substr(src, 1, ?) = ?",
+               (len(prefix), prefix))
 
 
 # --- the pass ---------------------------------------------------------------
@@ -222,11 +267,11 @@ def scan(db):
             if known and known[0] == st.st_mtime and known[1] == st.st_size:
                 continue                # nothing new
             from_offset, seq = 0, 0
-            if known and st.st_size >= known[1]:
-                from_offset = known[2]  # the file grew: resume at the offset
+            if known and st.st_size > known[1]:
+                from_offset = known[2]  # the file GREW: resume at the offset
                 seq = db.execute(
                     "SELECT COALESCE(MAX(seq),0) FROM messages WHERE session_id=?",
-                    (os.path.splitext(name)[0],)).fetchone()[0]
+                    (session_id_for(db, path, role),)).fetchone()[0]
             else:
                 purge_session(db, path)  # shrank or unknown: start clean
             offset, _ = index_transcript(db, path, role, from_offset, seq)
@@ -244,9 +289,9 @@ def scan(db):
         known = file_state(db, path)
         if known and known[0] == st.st_mtime and known[1] == st.st_size:
             continue
-        from_offset = known[2] if (known and st.st_size >= known[1]) else 0
+        from_offset = known[2] if (known and st.st_size > known[1]) else 0
         if from_offset == 0:
-            db.execute("DELETE FROM gate_events WHERE src LIKE ?", (path + ":%",))
+            drop_journal_events(db, path)
         offset = index_journal(db, path, scope, from_offset)
         remember_file(db, path, st.st_mtime, st.st_size, offset, "journal", scope)
         stats["files_read"] += 1
@@ -254,8 +299,13 @@ def scan(db):
     # Purge what left the perimeter: file gone from disk, or role newly excluded.
     for path, scope in db.execute(
             "SELECT path, scope FROM files WHERE kind='transcript'").fetchall():
-        if not os.path.isfile(path) or C.is_excluded(scope, path):
+        if (not os.path.isfile(path) or C.is_excluded(scope, path)
+                or C.is_excluded(scope, os.path.dirname(path))):
             purge_session(db, path)
+            forget_file(db, path)
+    for path, in db.execute("SELECT path FROM files WHERE kind='journal'").fetchall():
+        if not os.path.isfile(path):
+            drop_journal_events(db, path)
             forget_file(db, path)
 
     stats["sessions"] = db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]

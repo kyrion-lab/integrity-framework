@@ -63,7 +63,8 @@ def state_dir() -> str:
 
 
 def default_journal() -> str:
-    return os.environ.get("HARNESS_GATE_STATS") or _hook.GATE_STATS
+    return (os.environ.get("HARNESS_GATE_STATS")
+            or os.path.join(state_dir(), "gate-stats.jsonl"))
 
 
 def db_path() -> str:
@@ -75,7 +76,11 @@ def db_path() -> str:
 
 def port() -> int:
     raw = (os.environ.get("HARNESS_WATCH_PORT") or "").strip()
-    return int(raw) if raw.isdigit() and 0 < int(raw) < 65536 else PORT_DEFAULT
+    try:
+        value = int(raw) if raw.isascii() and raw.isdigit() else 0
+    except ValueError:
+        value = 0
+    return value if 0 < value < 65536 else PORT_DEFAULT
 
 
 def _pairs(raw: str, default_label: str):
@@ -135,7 +140,8 @@ def is_excluded(role: str, path: str) -> bool:
     patterns = exclusions()
     if not patterns:
         return False
-    candidates = [str(role or ""), str(path or ""), os.path.basename(str(path or ""))]
+    clean = str(path or "").rstrip(os.sep) or str(path or "")
+    candidates = [str(role or ""), clean, os.path.basename(clean)]
     for pattern in patterns:
         for candidate in candidates:
             if candidate and fnmatch.fnmatch(candidate, pattern):

@@ -70,6 +70,7 @@ def db():
 # client, which then polls forever on a frozen button. An analysis that failed
 # must be as visible as one that succeeded.
 RUNNING = set()
+RUN_LOCK = threading.Lock()
 ERRORS = {}
 
 
@@ -101,11 +102,17 @@ def start_analysis(session_id):
         finally:
             RUNNING.discard(session_id)
 
-    if session_id in RUNNING:
-        return "already-running"
-    ERRORS.pop(session_id, None)               # a relaunch starts clean
-    RUNNING.add(session_id)
-    threading.Thread(target=task, daemon=True).start()
+    with RUN_LOCK:                 # check-and-add is ONE step: two requests, one judge
+        if session_id in RUNNING:
+            return "already-running"
+        ERRORS.pop(session_id, None)           # a relaunch starts clean
+        RUNNING.add(session_id)
+        try:
+            threading.Thread(target=task, daemon=True).start()
+        except BaseException as exc:           # no thread, so task() never cleans up
+            RUNNING.discard(session_id)
+            ERRORS[session_id] = ("%s: %s" % (type(exc).__name__, exc))[:200]
+            return "error"
     return "started"
 
 
@@ -120,28 +127,28 @@ def api_summary(query):
 
     tiles = {
         "sessions": conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE first_ts >= datetime('now', ?)",
+            "SELECT COUNT(*) FROM sessions WHERE datetime(first_ts) >= datetime('now', ?)",
             (window,)).fetchone()[0],
         "events": conn.execute(
-            "SELECT COUNT(*) FROM gate_events WHERE ts >= datetime('now', ?)",
+            "SELECT COUNT(*) FROM gate_events WHERE datetime(ts) >= datetime('now', ?)",
             (window,)).fetchone()[0],
         "blocks": conn.execute(
             "SELECT COUNT(*) FROM gate_events WHERE result IN ('block','deny') "
-            "AND ts >= datetime('now', ?)", (window,)).fetchone()[0],
+            "AND datetime(ts) >= datetime('now', ?)", (window,)).fetchone()[0],
         "blocked_sessions": conn.execute(
             "SELECT COUNT(DISTINCT session_id) FROM gate_events "
             "WHERE result IN ('block','deny') AND session_id IS NOT NULL "
-            "AND ts >= datetime('now', ?)", (window,)).fetchone()[0],
+            "AND datetime(ts) >= datetime('now', ?)", (window,)).fetchone()[0],
     }
     sessions_by_day = conn.execute(
         "SELECT date(first_ts) d, COUNT(*) n FROM sessions "
-        "WHERE first_ts >= datetime('now', ?) GROUP BY d ORDER BY d",
+        "WHERE datetime(first_ts) >= datetime('now', ?) GROUP BY d ORDER BY d",
         (window,)).fetchall()
     blocks_by_day = conn.execute(
         "SELECT date(ts) d, COUNT(*) n FROM gate_events WHERE result IN ('block','deny') "
-        "AND ts >= datetime('now', ?) GROUP BY d ORDER BY d", (window,)).fetchall()
+        "AND datetime(ts) >= datetime('now', ?) GROUP BY d ORDER BY d", (window,)).fetchall()
     hooks = conn.execute(
-        "SELECT hook, result, COUNT(*) n FROM gate_events WHERE ts >= datetime('now', ?) "
+        "SELECT hook, result, COUNT(*) n FROM gate_events WHERE datetime(ts) >= datetime('now', ?) "
         "GROUP BY hook, result ORDER BY n DESC", (window,)).fetchall()
     conn.close()
     return {"tiles": tiles,
@@ -200,13 +207,20 @@ def api_content(session_id, seq):
     content, as JSON. Nothing is copied into the database."""
     conn = db()
     row = conn.execute(
-        "SELECT m.byte_offset, m.byte_size, s.path FROM messages m "
+        "SELECT m.byte_offset, m.byte_size, s.path, f.size AS f_size, "
+        "f.mtime AS f_mtime FROM messages m "
         "JOIN sessions s ON s.id = m.session_id "
+        "LEFT JOIN files f ON f.path = s.path "
         "WHERE m.session_id=? AND m.seq=?", (session_id, int(seq))).fetchone()
     conn.close()
     if not row:
         return None
     try:
+        st = os.stat(row["path"])
+        if row["f_size"] is not None and (
+                st.st_size < row["f_size"]
+                or (st.st_size == row["f_size"] and st.st_mtime != row["f_mtime"])):
+            return {"error": "source changed since indexing: re-run the indexer"}
         with open(row["path"], "rb") as fh:
             fh.seek(row["byte_offset"])
             raw = fh.read(row["byte_size"])
@@ -264,9 +278,12 @@ def origin_problem(header):
     if header is None:
         return None
     origin = header.strip()
-    parsed = urllib.parse.urlparse(origin)
-    if parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() \
-            in LOOPBACK_HOSTNAMES:
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:                  # malformed IPv6 literal: refuse, never 500
+        return "Origin %r is not a loopback origin" % origin[:60]
+    if parsed.scheme in ("http", "https") and hostname in LOOPBACK_HOSTNAMES:
         return None
     return "Origin %r is not a loopback origin" % origin[:60]
 

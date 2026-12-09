@@ -326,6 +326,7 @@
     if (trajPoll) { clearInterval(trajPoll); }
     trajPoll = setInterval(function () {
       fetchJSON('/api/session/' + encodeURIComponent(session_id) + '?page=0').then(function (d) {
+        if (d.analysis_status === 'running') { return; }
         if (!d.analysis && d.analysis_status !== 'error') { return; }
         clearInterval(trajPoll);
         trajPoll = null;
