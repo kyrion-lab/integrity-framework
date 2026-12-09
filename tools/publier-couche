@@ -216,6 +216,8 @@ GATES = {
     "claim-evidence": ("Stop", "", "A final message that says \"fixed\" or \"all tests pass\" with no verification "
                        "command behind it is warned (or blocked) until the output is shown.",
                        [HOOKS + "/_transcript.py"]),
+    "install-supply": ("PreToolUse", "Bash", "Refuses a download piped into a shell and an install of a package "
+                       "the registry does not know (invented name); optional exact-version rule.", []),
 }
 for _g, (_ev, _m, _what, _extra) in GATES.items():
     _doc = "docs/gates/%s-gate.md" % _g
