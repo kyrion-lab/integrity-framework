@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""harness-vault: API keys and tokens live encrypted by age, never in clear.
+
+    harness-vault init [--recipient AGE1...]   create the vault (a fresh age identity, or an existing recipient)
+    harness-vault set NAME                     read the value on stdin, store it encrypted (never argv)
+    harness-vault list                         names only
+    harness-vault run NAME[,NAME...] -- CMD    decrypt at launch, put the values in CMD's environment only
+    harness-vault rm NAME
+
+There is no `get`: nothing prints a secret. `run` hands the values to the one child process it starts,
+so they are in no settings file and no persistent environment.
+
+Layout: $HARNESS_VAULT_DIR (default ~/.config/harness-vault): recipients.txt, secrets/NAME.age,
+identity.txt (mode 600, created by `init` unless you pass --recipient).
+YubiKey (optional): see docs/vault.md. With an age-plugin-yubikey identity in identity.txt, `age -d` asks
+for the PIN and the touch itself; this tool never calls the plugin.
+Needs the `age` and `age-keygen` binaries (https://github.com/FiloSottile/age).
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def vault_dir():
+    return os.path.expanduser(os.environ.get("HARNESS_VAULT_DIR") or "~/.config/harness-vault")
+
+
+def identity_path():
+    return os.path.expanduser(os.environ.get("HARNESS_VAULT_IDENTITY") or os.path.join(vault_dir(), "identity.txt"))
+
+
+def die(msg, rc=2):
+    sys.stderr.write("harness-vault: %s\n" % msg)
+    sys.exit(rc)
+
+
+def need(binary):
+    if not shutil.which(binary):
+        die("`%s` not found on PATH (install age: https://github.com/FiloSottile/age)" % binary)
+
+
+def check_name(name):
+    if not NAME_RE.match(name or ""):
+        die("bad name %r (letters, digits, underscore)" % name)
+    return name
+
+
+def secret_file(name):
+    return os.path.join(vault_dir(), "secrets", check_name(name) + ".age")
+
+
+def cmd_init(args):
+    need("age-keygen")
+    d = vault_dir()
+    rec = os.path.join(d, "recipients.txt")
+    if os.path.exists(rec):
+        die("vault already initialised in %s" % d)
+    os.makedirs(os.path.join(d, "secrets"), mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    if args[:1] == ["--recipient"] and len(args) == 2:
+        recipient = args[1]
+        if not recipient.startswith("age1"):
+            die("a recipient starts with age1")
+    elif not args:
+        ident = identity_path()
+        if os.path.exists(ident):
+            die("identity already there: %s" % ident)
+        r = subprocess.run(["age-keygen", "-o", ident], capture_output=True, text=True)
+        if r.returncode != 0:
+            die("age-keygen failed: %s" % r.stderr.strip())
+        os.chmod(ident, 0o600)
+        recipient = (r.stderr + r.stdout).split("ublic key:")[-1].split()[0]
+    else:
+        die("usage: harness-vault init [--recipient age1...]")
+    with open(rec, "w") as f:
+        f.write(recipient + "\n")
+    print("vault ready in %s" % d)
+    return 0
+
+
+def cmd_set(args):
+    if len(args) != 1:
+        die("usage: harness-vault set NAME  (value on stdin)")
+    need("age")
+    out = secret_file(args[0])
+    rec = os.path.join(vault_dir(), "recipients.txt")
+    if not os.path.exists(rec):
+        die("no vault: run `harness-vault init`")
+    value = sys.stdin.buffer.read().rstrip(b"\r\n")
+    if not value:
+        die("empty value on stdin")
+    os.makedirs(os.path.dirname(out), mode=0o700, exist_ok=True)
+    r = subprocess.run(["age", "-R", rec, "-o", out], input=value, capture_output=True)
+    if r.returncode != 0:
+        die("age failed: %s" % r.stderr.decode(errors="replace").strip())
+    os.chmod(out, 0o600)
+    print("stored %s" % args[0])
+    return 0
+
+
+def cmd_list(_args):
+    d = os.path.join(vault_dir(), "secrets")
+    for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if f.endswith(".age"):
+            print(f[:-4])
+    return 0
+
+
+def cmd_rm(args):
+    if len(args) != 1:
+        die("usage: harness-vault rm NAME")
+    p = secret_file(args[0])
+    if not os.path.exists(p):
+        die("no such secret: %s" % args[0], 1)
+    os.remove(p)
+    return 0
+
+
+def cmd_run(args):
+    if "--" not in args or args.index("--") != 1 or len(args) < 3:
+        die("usage: harness-vault run NAME[,NAME...] -- CMD [ARG...]")
+    names, cmd = [n for n in args[0].split(",") if n], args[2:]
+    need("age")
+    env = dict(os.environ)
+    for n in names:
+        p = secret_file(n)
+        if not os.path.exists(p):
+            die("no such secret: %s" % n, 1)
+        r = subprocess.run(["age", "-d", "-i", identity_path(), p], capture_output=True)
+        if r.returncode != 0:
+            die("could not decrypt %s (identity, PIN or touch missing?)" % n, 1)
+        env[n] = r.stdout.decode().rstrip("\r\n")
+    try:
+        os.execvpe(cmd[0], cmd, env)
+    except OSError as e:
+        die("cannot run %s: %s" % (cmd[0], e), 127)
+
+
+COMMANDS = {"init": cmd_init, "set": cmd_set, "list": cmd_list, "rm": cmd_rm, "run": cmd_run}
+
+
+def main(argv):
+    if not argv or argv[0] not in COMMANDS:
+        sys.stderr.write(__doc__)
+        return 2
+    return COMMANDS[argv[0]](argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -239,6 +239,22 @@ for _g, (_ev, _m, _what, _extra) in GATES.items():
         "tests": ["tests/test_%s_gate.py" % _g.replace("-", "_")],
     }
 
+# layer 19, Vault (brief 140): the age tool and the gate that keeps secrets out of the transcript
+LAYERS["vault"] = {
+    "title": "Vault",
+    "what": "API keys live encrypted by age and are decrypted at launch into one process; a gate refuses an "
+            "agent reading or writing a secret in clear (cat of a .env, echo of a key). YubiKey optional.",
+    "doc": "docs/vault.md",
+    "files": ["adapters/claude-code/vault/harness-vault", HOOKS + "/secret-plaintext-gate.py"],
+    "hooks": [("PreToolUse", "Bash|Read|Write|Edit|MultiEdit", "secret-plaintext-gate.py")],
+    "tests": ["tests/test_secret_plaintext_gate.py", "tests/test_harness_vault.py"],
+    "limits": ["`harness-vault` needs the `age` and `age-keygen` binaries (https://github.com/FiloSottile/age); "
+               "without them it refuses and its tests are skipped. It is installed at "
+               "`~/.claude/integrity/vault/adapters/claude-code/vault/harness-vault`: put it on PATH. The gate "
+               "reads shell lines by shape: a read hidden in `bash -c`, `eval` or an interpreter is not seen "
+               "(see docs/vault.md, Known limits)."],
+}
+
 IMPORT_LIMIT = ("The build proves the copied framework modules by loading every Python file once, at top level: "
                 "a module imported only inside a function, under `if __name__ == \"__main__\"`, or by name "
                 "through importlib behind an `except ImportError`, is not proven by that load. The layer's own "
