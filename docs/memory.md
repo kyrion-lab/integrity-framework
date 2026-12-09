@@ -65,5 +65,12 @@ facts).
   different words are not paired.
 - `source_sha` covers files and directories you can read; a URL or a chat
   reference in `source:` is kept but never fingerprinted.
+- A `source:` entry with no whitespace and no `scheme:` prefix is read as a
+  path, so a bare reference such as `ticket-42` is reported as a broken
+  source; write free text with a space, or a URL.
+- `verify` refuses a note whose path source is missing (rc 1, note left
+  unchanged); fix the `source:` first.
+- Fingerprints are the first 12 hex digits of SHA-256: a change is detected,
+  not proved absent against an adversary.
 - The lint reads the directory you give it; it does not know about notes kept
   elsewhere.

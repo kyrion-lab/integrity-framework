@@ -48,6 +48,15 @@ class TestMemoryNeighborsGate(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
         self.assertEqual(self.last(), "pass-no-neighbor")
 
+    def test_shared_frontmatter_keys_do_not_make_neighbors(self):
+        fm = "---\nname: zebra\ndescription: d zebra\ntype: project\nverified: 2026-05-20\n---\n"
+        (self.mem / "other.md").write_text(
+            "---\nname: other\ndescription: d other\ntype: project\nverified: 2026-05-20\n---\nPostgres backup nightly.\n",
+            encoding="utf-8")
+        r = self.run_hook(self.mem / "zebra.md", fm + "Zebras graze quietly.\n")
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertEqual(self.last(), "pass-no-neighbor")
+
     def test_existing_note_is_left_alone(self):
         r = self.run_hook(self.mem / "backup.md", "Postgres backup runs nightly on staging.")
         self.assertEqual((r.returncode, r.stdout), (0, ""))

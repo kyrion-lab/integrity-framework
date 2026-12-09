@@ -41,7 +41,9 @@ from pathlib import Path
 INDEX_MAX_BYTES = 10_000
 DEFAULT_STALE_DAYS = 90
 RE_LINK = re.compile(r"\[\[([A-Za-z0-9][A-Za-z0-9_-]*)\]\]")
-RE_FENCE = re.compile(r"```.*?```", re.S)
+RE_FENCE = re.compile(r"(`{3,}|~{3,}).*?(?:\1|\Z)", re.S)  # an unclosed fence runs to the end
+RE_MD_REF = re.compile(r"[\w./~-]+\.md")
+RE_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
 RE_CODE = re.compile(r"`[^`]*`")
 
 
@@ -66,7 +68,9 @@ def parse(text: str) -> tuple[dict, str]:
         key, val = m.group(1), m.group(2).strip().strip("\"'")
         if key == "source":
             if val:
-                fm["source"] = [v.strip() for v in val.split(",") if v.strip()]
+                if val.startswith("[") and val.endswith("]"):
+                    val = val[1:-1]
+                fm["source"] = [v.strip().strip("\"'") for v in val.split(",") if v.strip()]
             else:
                 in_list = True
         else:
@@ -97,7 +101,8 @@ def sha(p: Path) -> str:
     if p.is_dir():
         for f in sorted(p.rglob("*")):
             if f.is_file():
-                h.update(f.relative_to(p).as_posix().encode() + f.read_bytes())
+                data = f.read_bytes()
+                h.update(b"%s\0%d\0" % (f.relative_to(p).as_posix().encode(), len(data)) + data)
     else:
         h.update(p.read_bytes())
     return h.hexdigest()[:12]
@@ -109,7 +114,8 @@ def resolve(src: str, root: Path) -> Path:
 
 
 def looks_like_path(src: str) -> bool:
-    return "/" in src or src.startswith(("~", ".")) or bool(re.search(r"\.\w{1,5}$", src))
+    """A source is a path unless it is a URL/scheme or free text (has whitespace)."""
+    return bool(src) and not RE_SCHEME.match(src) and not re.search(r"\s", src)
 
 
 def parse_day(s: str):
@@ -130,9 +136,13 @@ def to_reverify(n: dict, root: Path, today: date) -> list[str]:
         why.append("verified %d days ago (limit %d)" % ((today - day).days, ttl))
     shas = [s.strip() for s in fm.get("source_sha", "").split(",") if s.strip()]
     paths = [s for s in fm["source"] if looks_like_path(s)]
-    for src, old in zip(paths, shas):
+    for i, src in enumerate(paths):
         p = resolve(src, root)
-        if p.exists() and sha(p) != old:
+        if not p.exists():
+            continue
+        if i >= len(shas):
+            why.append("no fingerprint: " + src)
+        elif sha(p) != shas[i]:
             why.append("source changed: " + src)
     return why
 
@@ -144,8 +154,14 @@ def lint(mem: Path, root: Path, today: date) -> int:
     index_text = "".join(p.read_text(encoding="utf-8", errors="replace") for p in index_files)
     print("memory lint: %s (%d notes)" % (mem, len(notes)))
 
+    index_links = set(RE_LINK.findall(RE_CODE.sub("", RE_FENCE.sub("", index_text))))
+    index_refs = {r[2:] if r.startswith("./") else r for r in RE_MD_REF.findall(index_text)}
     dead = [(n["slug"], lk) for n in notes for lk in sorted(n["links"]) if lk not in known]
-    orphans = [n["slug"] for n in notes if n["slug"] + ".md" not in index_text]
+    dead += [(p.name, lk) for p in index_files
+             for lk in sorted(set(RE_LINK.findall(RE_CODE.sub("", RE_FENCE.sub("", p.read_text(encoding="utf-8", errors="replace"))))))
+             if lk not in known]
+    orphans = [n["slug"] for n in notes
+               if n["path"].relative_to(mem).as_posix() not in index_refs and n["slug"] not in index_links]
     thin = [n["slug"] for n in notes if not n["fm"].get("name") or not n["fm"].get("description")]
     broken = [(n["slug"], s) for n in notes for s in n["fm"]["source"]
               if looks_like_path(s) and not resolve(s, root).exists()]
@@ -165,15 +181,23 @@ def lint(mem: Path, root: Path, today: date) -> int:
 
 
 def verify(mem: Path, root: Path, names: list[str]) -> int:
-    by = {n["slug"]: n for n in load(mem)}
+    notes = load(mem)
     rc = 0
     for name in names:
-        n = by.get(Path(name).stem)
-        if n is None:
-            print("verify: no such note: " + name, file=sys.stderr)
+        hits = [n for n in notes if n["path"].resolve() in ((mem / name).resolve(), (mem / (name + ".md")).resolve())]
+        if not hits and "/" not in name:
+            hits = [n for n in notes if n["slug"] == Path(name).stem]
+        if len(hits) != 1:
+            print("verify: %s note: %s" % ("ambiguous (give its path)" if hits else "no such", name), file=sys.stderr)
             rc = 2
             continue
-        paths = [s for s in n["fm"]["source"] if looks_like_path(s) and resolve(s, root).exists()]
+        n = hits[0]
+        paths = [s for s in n["fm"]["source"] if looks_like_path(s)]
+        gone = [s for s in paths if not resolve(s, root).exists()]
+        if gone:
+            print("verify: %s: source not found: %s (note left unchanged)" % (n["slug"], ", ".join(gone)), file=sys.stderr)
+            rc = 1
+            continue
         text = set_field(n["text"], "verified", date.today().isoformat())
         if paths:
             text = set_field(text, "source_sha", ", ".join(sha(resolve(s, root)) for s in paths))
@@ -198,7 +222,8 @@ def fold(s: str) -> str:
 
 
 def words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]{4,}", fold(text)))
+    """Words of the body only: the frontmatter keys are shared by every note."""
+    return set(re.findall(r"[a-z0-9]{4,}", fold(parse(text)[1])))
 
 
 def neighbors_of(text: str, notes: list[dict], skip: Path | None = None, k: int = 3) -> list[tuple[float, str]]:
@@ -220,16 +245,20 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     cmd, mem = argv[1], Path(argv[2])
-    rest, root, today = argv[3:], mem.resolve().parent, date.today()
-    for flag in ("--root", "--today"):
-        if flag in rest:
-            i = rest.index(flag)
-            val = rest[i + 1] if i + 1 < len(rest) else ""
-            del rest[i:i + 2]
-            if flag == "--root":
-                root = Path(val)
-            else:
-                today = parse_day(val) or today
+    rest, root, today = [], mem.resolve().parent, date.today()
+    args = iter(argv[3:])
+    for a in args:
+        if a not in ("--root", "--today") and not a.startswith("--"):
+            rest.append(a)
+            continue
+        val = next(args, None)
+        if a == "--root" and val:
+            root = Path(val)
+        elif a == "--today" and parse_day(val):
+            today = parse_day(val)
+        else:
+            print("bad or unknown option: %s %s" % (a, val or ""), file=sys.stderr)
+            return 2
     if not mem.is_dir():
         print("memory dir not found: %s" % mem, file=sys.stderr)
         return 2
