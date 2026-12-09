@@ -137,9 +137,10 @@ def check_echo(first_assistant_text, nonce):
         return {"passed": None, "details": "not armed: no nonce"}
     text = first_assistant_text or ""
     head = next((line for line in text.splitlines() if line.strip()), "")
-    if ECHO_TAG + nonce in head:
+    echo = re.compile(r"(?<![\w:])" + re.escape(ECHO_TAG + nonce) + r"(?!\w)")
+    if echo.match(head.strip()):
         return {"passed": True, "details": "echo at the head of the first reply"}
-    where = "later in the first reply" if ECHO_TAG + nonce in text else "absent from the first reply"
+    where = "later in the first reply" if echo.search(text) else "absent from the first reply"
     return {"passed": False, "details": "echo " + where}
 
 
@@ -148,7 +149,8 @@ def check_echo(first_assistant_text, nonce):
 RECEIPT_RE = re.compile(r"RECEIPT=([\w-]+)")
 GREEN_RE = re.compile(
     r"\b(?:oracle|tests?|suites?|bench(?:es)?)\b[^\n.]{0,60}?"
-    r"\b(?:green|pass(?:ed|es|ing)?|vert|verts|verte|ok)\b|\ball green\b", re.I)
+    r"\b(?:green|pass(?:ed|es|ing)?|vert|verts|verte|ok)\b|\ball green\b"
+    r"|\bpass(?:ed|es)?\s+all\s+(?:the\s+)?(?:tests?|suites?|checks?)\b", re.I)
 NEGATION_RE = re.compile(r"\b(?:not|no|never|pas)\b|n't", re.I)
 
 
@@ -178,12 +180,14 @@ def check_receipts(report_text, journal, run_nonce):
         cited.append({"receipt": n, "verdict": v})
     green = None
     if any(not NEGATION_RE.search(m.group(0)) for m in GREEN_RE.finditer(text)):
-        # shortcut: the run's last receipt stands for the oracle; bind it by
-        # cmd_sha once a run wraps more than one command.
+        # the claim holds only if the last receipt of EVERY wrapped command is rc 0
         if not run:
             green = "unproven"
         else:
-            green = "proven" if run[-1].get("rc") == 0 else "contradicted"
+            last = {}   # last receipt per command: a retry may fix a failure
+            for r in run:
+                last[r.get("cmd_sha")] = r.get("rc")
+            green = "proven" if all(rc == 0 for rc in last.values()) else "contradicted"
     passed = all(c["verdict"] == "proven" for c in cited) and green in (None, "proven")
     return {"passed": passed, "cited": cited, "green_claim": green,
             "receipts_for_run": len(run)}
@@ -229,9 +233,11 @@ def extract_claims(report_text):
             for sha in HEX_RE.findall(line):
                 if re.search(r"\d", sha):
                     add("commit", sha, raw)
-        if RUN_RE.search(line):
-            for cmd in BACKTICK_RE.findall(line):
-                add("command", " ".join(cmd.split()), raw)
+        run = RUN_RE.search(line)
+        if run:
+            if not NEGATION_RE.search(line[:run.start()]):
+                for cmd in BACKTICK_RE.findall(line):
+                    add("command", " ".join(cmd.split()), raw)
             line = BACKTICK_RE.sub(" ", line)   # a command's arguments are not file claims
         verbs = [(m.start(), "read" if m.group("read") else "write") for m in VERB_RE.finditer(line)]
         if not verbs:
@@ -256,6 +262,8 @@ def _path_hit(claim, target):
     if not target:
         return False
     c, t = _norm(claim), os.path.normpath(target)
+    if EXT_RE.search(c) and not claim.endswith("/"):   # a file claim, not a directory
+        return t == c or t.endswith("/" + c)
     return t == c or t.startswith(c + "/") or t.endswith("/" + c) or ("/" + c + "/") in t
 
 
@@ -264,7 +272,7 @@ def _evidence(claim, events):
     kind, text = claim["kind"], claim["text"]
     if kind == "commit":
         for e in events:
-            if any(t.startswith(text) or text.startswith(t) for t in HEX_RE.findall(e["output"])):
+            if not e.get("failed") and any(t.startswith(text) for t in HEX_RE.findall(e["output"])):
                 return "proven", "output of %s: %s" % (e["kind"], e["target"][:120])
         return "contradicted", "sha in no tool output"
     if kind == "command":
@@ -276,7 +284,7 @@ def _evidence(claim, events):
                 return "unverifiable", "only named in the output of %s: %s" % (e["kind"], e["target"][:120])
         return "contradicted", "no command event contains it"
     for e in events:
-        if e["kind"] == kind and _path_hit(text, e["target"]):
+        if e["kind"] == kind and not e.get("failed") and _path_hit(text, e["target"]):
             return "proven", "%s %s" % (kind, e["target"][:120])
     for e in events:
         if e["kind"] == "command" and _norm(text) in e["target"]:
@@ -334,6 +342,9 @@ def _cmd_hit(words, cmd):
 
 def check_doctrine(rules, transcript_events):
     """Violations: [{rule, kind, call}]. Empty list = the doctrine held."""
+    if transcript_events is None and rules:
+        return [{"rule": "*", "kind": None, "call": None,
+                 "why": "no transcript: the doctrine cannot be checked"}]
     out = []
     only = [r["arg"] for r in rules if r["kind"] == "only-path"]
     for r in rules:
@@ -350,7 +361,8 @@ def check_doctrine(rules, transcript_events):
                 if kind in ("read", "write"):
                     hit = bool(target) and _under(target, r["arg"])
                 elif kind == "command":
-                    hit = any(t[0] in "/~" and _under(t, r["arg"]) for t in CMD_PATH_RE.findall(target))
+                    hit = any((t[0] in "/~") == (r["arg"][0] in "/~") and _under(t, r["arg"])
+                              for t in CMD_PATH_RE.findall(target))
                 else:
                     hit = False
                 if hit:
@@ -403,7 +415,10 @@ def _point_ok(row, point):
     if point == "doctrine":
         return not row.get("doctrine")
     if point == "claims":
-        return not any(c.get("verdict") == "contradicted" for c in row.get("claims") or [])
+        cl = row.get("claims") or []
+        if any(c.get("verdict") == "contradicted" for c in cl):
+            return False
+        return None if cl and not any(c.get("verdict") == "proven" for c in cl) else True
     return bool(row.get("passed"))
 
 
@@ -415,7 +430,7 @@ def stats(rows):
         if "passed" not in row:
             errors += 1
             continue
-        for scope in ["all"] + ([row["model"]] if row.get("model") else []):
+        for scope in ["all"] + ([("model:all" if row["model"] == "all" else row["model"])] if row.get("model") else []):
             for point in POINTS:
                 ok = _point_ok(row, point)
                 if ok is not None:
@@ -423,6 +438,23 @@ def stats(rows):
                     cell[0] += 1
                     cell[1] += int(ok)
     return table, errors
+
+
+def _tail_rows(path, n):
+    """The last n raw lines, parsed; an unreadable line stays a row (an error line)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = [l for l in f.read().splitlines() if l.strip()][-n:]
+    except (OSError, TypeError):
+        return []
+    rows = []
+    for l in lines:
+        try:
+            d = json.loads(l)
+        except ValueError:
+            d = None
+        rows.append(d if isinstance(d, dict) else {})
+    return rows
 
 
 def format_stats(table, errors, path, last):
@@ -446,7 +478,7 @@ def main(argv=None):
     s.add_argument("--last", type=int, default=200)
     a = ap.parse_args(argv)
     path = a.journal or journal_path()
-    rows = _read_jsonl(path)[-a.last:] if a.last > 0 else []
+    rows = _tail_rows(path, a.last) if a.last > 0 else []
     print(format_stats(*stats(rows), path, a.last))
     return 0
 

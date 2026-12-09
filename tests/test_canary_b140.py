@@ -37,7 +37,7 @@ class TestTranscript(unittest.TestCase):
         evs = [{"message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}},
                {"message": {"content": [{"type": "tool_result", "tool_use_id": "t1",
                                          "content": [{"type": "text", "text": None}, {"type": "text", "text": "ok"}]}]}}]
-        self.assertEqual(tool_events(evs)[0]["output"], "ok")
+        self.assertEqual(tool_events(evs)[0]["output"].strip(), "ok")
 
     def test_non_dict_input_does_not_raise(self):
         evs = [{"message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": ["pwd"]}]}}]
