@@ -41,7 +41,7 @@ cd /tmp/integrity-framework-quickstart/integrity-framework
 ```
 
 ```
-1093 passed, 507 subtests passed in 401.91s
+1093 passed, 520 subtests passed in 352.44s
 ```
 
 The suites themselves make zero network call and use no API key: every LLM judge
