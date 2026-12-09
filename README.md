@@ -106,11 +106,10 @@ bash install.sh --all                       # every layer, in one line
 bash install.sh --desinstaller shell-truth  # remove exactly what that layer added
 ```
 
-Sixteen layers are **shipped**: their units are in this repository, and `install.sh`
+Nineteen layers are **shipped**: their units are in this repository, and `install.sh`
 installs them into `~/.claude`. Each unit's tests run in a staging directory before
-the unit is wired. Four layers have no unit yet. `install.sh` names them, prints
+the unit is wired. One layer has no unit yet (Self-Repair). `install.sh` names it, prints
 `not built yet, skipped`, and goes on.
-<!-- b140: mettre à jour à la fusion 18-19-20 -->
 "Shipped" means the code is here and its tests pass here. It does not measure what a
 layer will catch in your own sessions. How the installer works, and its limits:
 [docs/install-layers.md](docs/install-layers.md).
@@ -134,9 +133,9 @@ layer will catch in your own sessions. How the installer works, and its limits:
 | 15. Sentinel (`sentinel`) | shipped | `sentinel`, `watch` | Proves that every wired gate is alive and reports the dead ones; a local panel over the journals. [Doc](docs/sentinel.md). |
 | 16. Self-Repair (`self-repair`) | not built yet | none | Detect, repair, prove. Waits for its proof before a unit is filed here. |
 | 17. Loop Governor (`loop`) | shipped | `governor` | Audits the gates from their journals, and runs a proposed rule as a trial before anyone arms it. [Doc](docs/governor.md). |
-| 18. Human Approval (`human-approval`) | not built yet | none | A human gesture: a decision held until a person approves it. <!-- b140: mettre à jour à la fusion 18-19-20 --> |
-| 19. Vault (`vault`) | not built yet | none | A human gesture: secrets kept out of the agent's reach. <!-- b140: mettre à jour à la fusion 18-19-20 --> |
-| 20. Restore (`restore`) | not built yet | none | A human gesture: backups, and a restore that is tested. <!-- b140: mettre à jour à la fusion 18-19-20 --> |
+| 18. Human Approval (`human-approval`) | shipped | `gate-approval` | A production, money or destructive command runs only after a signed human approval (panel, readback, optional hardware key). [Gate doc](docs/gates/approval-gate.md). |
+| 19. Vault (`vault`) | shipped | `vault` | API keys live encrypted by age; a gate refuses an agent reading or writing a secret in clear. [Doc](docs/vault.md). |
+| 20. Restore (`restore`) | shipped | `restore` | Nightly borg backup and a test that restores the latest archive into a throwaway directory and compares it with the source. [Doc](docs/restore.md). |
 
 ### Earlier names
 
@@ -335,8 +334,7 @@ bash install.sh --all               # then the layers, into ~/.claude
 ```
 
 The last line of `--all` says what it did. On this version it reads
-`16 installed, 4 not built yet: self-repair, human-approval, vault, restore`.
-<!-- b140: mettre à jour à la fusion 18-19-20 -->
+`19 installed, 1 not built yet: self-repair`.
 To install one layer only, give its slug or its number ([The 20 layers](#the-20-layers)).
 
 Then [**docs/quickstart.md**](docs/quickstart.md): fifteen minutes from clone to
@@ -371,8 +369,7 @@ default.
 
 ### Known limits
 
-- Four layers have no unit yet: 16 Self-Repair, 18 Human Approval, 19 Vault and
-  20 Restore. `install.sh` skips them. <!-- b140: mettre à jour à la fusion 18-19-20 -->
+- One layer has no unit yet: 16 Self-Repair. `install.sh` skips it.
 - `install.sh` targets Claude Code only. The Pi adapter is installed by hand
   ([docs/install-pi.md](docs/install-pi.md)) and covers fewer guards.
 - The gates fail open. A gate that crashes lets the work through and says so in

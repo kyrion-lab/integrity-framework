@@ -24,12 +24,11 @@ A unit is one of `tools/publier-couche --list` (a gate hook, or a module such as
 (`tests/test_layers.py` checks it). The README's layer table is the same list
 (`tests/test_readme.py` checks it).
 
-On this version, 16 layers have units. Four have none yet: self-repair (it waits
-for its proof), and three human gestures (human-approval, vault, restore). For
-those, install.sh prints `not built yet, skipped` and goes on: it does not fail.
+On this version, 19 layers have units. One has none yet: self-repair (it waits
+for its proof). For
+it, install.sh prints `not built yet, skipped` and goes on: it does not fail.
 `--all` ends on one line that says it:
-`16 installed, 4 not built yet: self-repair, human-approval, vault, restore`.
-<!-- b140: mettre à jour à la fusion 18-19-20 -->
+`19 installed, 1 not built yet: self-repair`.
 
 | # | Slug | Units |
 |--:|:--|:--|
@@ -50,9 +49,9 @@ those, install.sh prints `not built yet, skipped` and goes on: it does not fail.
 | 15 | `sentinel` | sentinel, watch |
 | 16 | `self-repair` | not built yet |
 | 17 | `loop` | governor |
-| 18 | `human-approval` | not built yet <!-- b140: mettre à jour à la fusion 18-19-20 --> |
-| 19 | `vault` | not built yet <!-- b140: mettre à jour à la fusion 18-19-20 --> |
-| 20 | `restore` | not built yet <!-- b140: mettre à jour à la fusion 18-19-20 --> |
+| 18 | `human-approval` | gate-approval |
+| 19 | `vault` | vault |
+| 20 | `restore` | restore |
 
 `bash install.sh --list` prints this table from `layers.json`; if the two ever
 differ, `layers.json` is right.
