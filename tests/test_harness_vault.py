@@ -44,14 +44,29 @@ class TestVault(unittest.TestCase):
         self.assertEqual(self.vault("rm", "MY_API_KEY").returncode, 0)
         self.assertEqual(self.vault("list").stdout.split(), [])
 
+    def test_launchable_as_documented(self):
+        # docs/vault.md puts the directory on PATH and calls `harness-vault`: the file must be executable
+        self.assertTrue(os.access(VAULT, os.X_OK), "harness-vault is not executable")
+        mode = subprocess.run(["git", "-C", str(VAULT.parent), "ls-files", "-s", VAULT.name], capture_output=True,
+                              text=True).stdout.split()[:1]
+        self.assertIn(mode, ([], ["100755"]), "git records harness-vault without the exec bit: %s" % mode)
+        r = subprocess.run([str(VAULT), "list"], capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+
     def test_value_nowhere_in_clear(self):
-        self.vault("init")
-        self.vault("set", "TOK", stdin="plain-needle-123")
+        self.assertEqual(self.vault("init").returncode, 0)
+        r = self.vault("set", "TOK", stdin="plain-needle-123")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        stored = self.dir / "secrets" / "TOK.age"
+        self.assertTrue(stored.is_file() and stored.stat().st_size > 0, "no encrypted file was written")
         self.assertNotIn("TOK", os.environ)
+        seen = 0
         for base, _dirs, files in os.walk(self.dir):
             for name in files:
+                seen += 1
                 if name != "identity.txt":
                     self.assertNotIn(b"plain-needle-123", (Path(base) / name).read_bytes())
+        self.assertGreaterEqual(seen, 3)  # identity.txt, recipients.txt, TOK.age
 
     def test_refusals(self):
         self.assertEqual(self.vault("set", "A", stdin="x").returncode, 2)          # no vault yet
@@ -64,12 +79,21 @@ class TestVault(unittest.TestCase):
         self.assertEqual(self.vault("get", "A").returncode, 2)                      # there is no get
 
     def test_wrong_identity_cannot_decrypt(self):
-        self.vault("init")
-        self.vault("set", "TOK", stdin="v")
+        self.assertEqual(self.vault("init").returncode, 0)
+        self.assertEqual(self.vault("set", "TOK", stdin="v").returncode, 0)
+        self.assertTrue((self.dir / "secrets" / "TOK.age").is_file())  # so rc 1 below is a failed decryption
         other = Path(self.tmp.name) / "other.txt"
         subprocess.run(["age-keygen", "-o", str(other)], capture_output=True, check=True)
         self.env["HARNESS_VAULT_IDENTITY"] = str(other)
-        self.assertEqual(self.vault("run", "TOK", "--", "true").returncode, 1)
+        r = self.vault("run", "TOK", "--", "true")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not decrypt", r.stderr)  # not "no such secret"
+
+    def test_init_refuses_a_malformed_recipient(self):
+        for bad in ("age1", "age1abc", "AGE1" + "q" * 58, "ssh-ed25519 AAAA", "age1" + "q" * 20):
+            r = self.vault("init", "--recipient", bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertFalse((self.dir / "recipients.txt").exists(), bad)  # nothing half-initialised
 
     def test_init_with_an_existing_recipient(self):
         key = Path(self.tmp.name) / "k.txt"
@@ -78,8 +102,9 @@ class TestVault(unittest.TestCase):
         self.assertEqual(self.vault("init", "--recipient", recipient).returncode, 0)
         self.assertFalse((self.dir / "identity.txt").exists())
         self.env["HARNESS_VAULT_IDENTITY"] = str(key)
-        self.vault("set", "TOK", stdin="hello")
+        self.assertEqual(self.vault("set", "TOK", stdin="hello").returncode, 0)
         r = self.vault("run", "TOK", "--", sys.executable, "-c", "import os;print(os.environ['TOK'])")
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "hello")
 
 

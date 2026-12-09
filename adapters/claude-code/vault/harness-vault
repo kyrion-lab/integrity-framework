@@ -23,6 +23,7 @@ import subprocess
 import sys
 
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+RECIPIENT_RE = re.compile(r"^age1[a-z0-9]{40,}$")  # native: 58 bech32 chars; plugin recipients (yubikey) are longer
 
 
 def vault_dir():
@@ -63,8 +64,8 @@ def cmd_init(args):
     os.chmod(d, 0o700)
     if args[:1] == ["--recipient"] and len(args) == 2:
         recipient = args[1]
-        if not recipient.startswith("age1"):
-            die("a recipient starts with age1")
+        if not RECIPIENT_RE.match(recipient):
+            die("not an age recipient (expected age1 followed by the bech32 key, or age1<plugin>1...): %r" % recipient)
     elif not args:
         ident = identity_path()
         if os.path.exists(ident):
