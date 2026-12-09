@@ -2,7 +2,8 @@
   "about": "The 20 layers of the Integrity Framework on Claude Code. Each unit is a name from `tools/publier-couche --list`; every unit belongs to exactly one layer (tests/test_layers.py). A layer with no unit is not built yet for Claude Code: install.sh announces it and skips it.",
   "layers": [
     {"number": 1, "slug": "destructive-guard", "title": "Destructive Guard",
-     "units": ["gate-destructive-command", "gate-destructive-dry-run", "gate-hook-retire", "gate-settings-go"]},
+     "units": ["gate-destructive-command", "gate-destructive-dry-run", "gate-hook-retire", "gate-settings-go",
+               "gate-irreversible-git", "gate-deny-detour"]},
     {"number": 2, "slug": "shell-truth", "title": "Shell Truth",
      "units": ["gate-grep-quantifier", "gate-set-e-inert", "gate-pgrep-self", "gate-home-prefix", "gate-shell-false-success"]},
     {"number": 3, "slug": "intent-lock", "title": "Intent Lock", "units": []},
