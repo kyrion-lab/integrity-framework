@@ -153,7 +153,7 @@ GATES = {
     "destructive-dry-run": ("PreToolUse", WE, "Refuses a disk-destroying shell script written for a human "
                             "unless it runs dry by default.", []),
     "grep-quantifier": ("PreToolUse", "Bash", "Blocks shadowed `grep` calls with several bounded quantifiers, "
-                        "the shape that blows up ugrep.", []),
+                        "the shape that blows up ugrep.", ["CONTRIBUTING.md"]),
     "home-prefix": ("PreToolUse", "Bash", "Blocks any command prefixed with a `HOME=` assignment.", []),
     "hook-retire": ("PreToolUse", "Bash", "A live hook is never renamed or deleted in place, only copied "
                     "(blocks mv, git mv, rm, unlink on a live hooks directory).", []),

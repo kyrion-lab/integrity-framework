@@ -232,7 +232,7 @@ class LayerLoop(unittest.TestCase):
         self.mod.installed = lambda unit: seen.append(free()) or False
         rc, _ = self.run_layer(lambda unit, *opt: not seen.append(free()))
         self.assertEqual(rc, 0)
-        self.assertEqual(len(seen), 10)  # 5 state reads, 5 unit runs
+        self.assertEqual(len(seen), 12)  # 6 state reads, 6 unit runs
         self.assertEqual(set(seen), {False})
         self.assertTrue(free())  # released at the end
 
