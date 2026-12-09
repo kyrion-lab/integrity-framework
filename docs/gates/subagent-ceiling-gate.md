@@ -50,9 +50,15 @@ for one session (journaled `skip-disabled`).
   there is no clean way to subtract them from the transcript.
 - The first calls of a sub-agent fire before the first assistant line is
   written: nothing to measure yet, they pass.
-- Only the first line of a Bash command is checked for chaining (`;`, `&`,
-  `|`, backtick), so a commit message with one of those on its first line is
-  refused at the soft step; put it on a later line.
+- The soft-step git exception takes exactly one simple command, read
+  quote-aware: `;` `&` `|` or a new line outside quotes means two commands and
+  is refused; inside a quoted commit message they are text. A redirect, a
+  backtick or a `$(...)` is refused too, except the quoted-delimiter heredoc
+  `$(cat <<'EOF' ... EOF)` used for commit messages.
+- `SubagentHandback` exists only where the host provides it (Claude Code auto
+  mode, 2.1.271 and later). The hard-step refusal names it as conditional and
+  tells the sub-agent to end its turn with a final reply otherwise; the gate
+  cannot see the host's tool list.
 - The `agent_id` field and the sub-agent transcript path are what the current
   Claude Code writes; if a version stops writing them, the gate becomes a
   no-op (journaled `non-mesure`), it does not block.

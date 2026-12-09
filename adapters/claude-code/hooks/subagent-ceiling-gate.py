@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, os.pardir, "core", "common"))
 try:
     from _hook import gate_stat
-    from _context import context_of
+    from _context import context_of, simple_commands
 except Exception:
     sys.exit(0)  # fail-open: a broken helper must never block the work
 
@@ -38,6 +38,7 @@ HOOK = "subagent-ceiling"
 DISABLE_ENV = "HARNESS_SUBAGENT_CEILING_DISABLE"
 HANDBACK = ("SubagentHandback",)
 GIT_OK = re.compile(r"^git(?:\s+-C\s+\S+)?\s+(?:add|commit|status|log|diff|show|rev-parse)(?:\s|$)")
+HEREDOC = re.compile(r"\$\(cat <<'(\w+)'\n.*?\n\1\n\)", re.S)
 REPORT_EXT = (".md", ".txt")
 
 
@@ -56,9 +57,13 @@ def allowed_at_soft(tool, tin):
         return str(tin.get("file_path") or "").lower().endswith(REPORT_EXT)
     if tool == "Bash":
         cmd = str(tin.get("command") or "").strip()
-        # one simple git instruction, no chaining: `git commit -m x && rm -rf y` is not a commit
-        # (a multi-line commit message is fine: only the first line is checked for chaining)
-        return bool(GIT_OK.match(cmd)) and not re.search(r"[;&|`]", cmd.split("\n")[0])
+        # one simple git instruction: `git commit -m x && rm -rf y`, a second line, a redirect or a command
+        # substitution is not a commit. Quote-aware: a newline or `;` inside a quoted commit message is text.
+        # The one substitution kept: the quoted-delimiter heredoc `$(cat <<'EOF' ... EOF)` (inert text).
+        cmd = HEREDOC.sub("X", cmd)
+        cmds = simple_commands(cmd)
+        return (bool(GIT_OK.match(cmd)) and cmds is not None and len(cmds) == 1
+                and not re.search(r"[`<>]|\$\(", cmd))
     return False
 
 
@@ -102,8 +107,9 @@ def main():
     k = ctx // 1000
     if step == "hard":
         print("BLOCKED by subagent-ceiling-gate: your context is %dk tokens (hard ceiling %dk). No tool passes "
-              "except SubagentHandback({message: your account}). Call it now: say what is done, what is left, and "
-              "what is not committed. Way out for the operator: %s=1." % (k, hard // 1000, DISABLE_ENV),
+              "except SubagentHandback({message: your account}), if your host provides it (Claude Code auto mode, "
+              "2.1.271+). Call it now; if it is not in your tool list, stop calling tools and end your turn with a "
+              "final reply: what is done, what is left, what is not committed. Way out for the operator: %s=1." % (k, hard // 1000, DISABLE_ENV),
               file=sys.stderr)
     else:
         print("BLOCKED by subagent-ceiling-gate: your context is %dk tokens (soft ceiling %dk). Start nothing new. "

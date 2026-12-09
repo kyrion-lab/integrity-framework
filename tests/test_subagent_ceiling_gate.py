@@ -145,5 +145,34 @@ class TestSubagentCeilingGate(unittest.TestCase):
         self.assertEqual(self.last_stat()["result"], "skip-disabled")
 
 
+    def test_soft_git_exception_is_one_command_only(self):
+        self.transcript(tokens=130_000)
+        for cmd in ("git status\npytest -q", "git status\nrm -rf x", "git commit -m x $(rm -rf y)",
+                    "git commit -m \"`rm -rf y`\"", "git log > out.txt"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.run_hook("Bash", {"command": cmd}).returncode, 2)
+        self.assertEqual(self.run_hook("Bash", {"command": "git commit -m 'a\n\nb; c'"}).returncode, 0)
+
+    def test_hard_refusal_has_a_way_out_without_the_tool(self):
+        self.transcript(tokens=170_000)
+        r = self.run_hook("Read", {"file_path": "/x"})
+        self.assertIn("final reply", r.stderr)
+        self.assertIn("if your host provides", r.stderr)
+
+    def test_last_measure_is_read_not_none(self):
+        d = self.root / "sess" / "subagents"
+        d.mkdir(parents=True)
+        small = {"type": "assistant", "message": {"usage": {"input_tokens": 5_000}}}
+        big = {"type": "assistant", "message": {"usage": {"input_tokens": 170_000}}}
+        (d / "agent-a1.jsonl").write_text(json.dumps(small) + "\n" + json.dumps(big) + "\n")
+        r = self.run_hook("Read", {"file_path": "/x"})
+        self.assertEqual(r.returncode, 2, r.stderr)  # a reader that returns None would pass (rc 0)
+
+    def test_odd_json_line_does_not_hide_the_last_measure(self):
+        big = {"type": "assistant", "message": {"usage": {"input_tokens": 170_000}}}
+        self.transcript(tokens=170_000, extra_lines=['[{"usage":{}}]', '{"usage": 3}', '"usage"'])
+        self.assertEqual(self.run_hook("Read", {"file_path": "/x"}).returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
