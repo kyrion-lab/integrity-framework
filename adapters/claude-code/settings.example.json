@@ -64,6 +64,10 @@
           },
           {
             "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/airlock-gate.py"
+          },
+          {
+            "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/grep-quantifier-gate.py"
           },
           {
@@ -89,6 +93,15 @@
           {
             "type": "command",
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/quarantine-flow-gate.py"
+          }
+        ]
+      },
+      {
+        "matcher": "WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/airlock-gate.py"
           }
         ]
       },

@@ -387,5 +387,23 @@ class PublierCoucheInstall(unittest.TestCase):
         self.assertEqual(self.left(), [])
 
 
+class ShippedTestsAreSelfContained(unittest.TestCase):
+    """A layer's test file runs inside the layer's package: it may only name programs that package ships."""
+
+    def test_each_test_file_names_only_its_own_programs(self):
+        import importlib.machinery, importlib.util, re
+        loader = importlib.machinery.SourceFileLoader("publier_couche_mod", str(GEN))
+        spec = importlib.util.spec_from_loader("publier_couche_mod", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        progs = {Path(f).name for d in ("hooks", "warden") for f in (ROOT / "adapters" / "claude-code" / d).glob("*.py")}
+        for slug in ("warden", "gate-airlock"):
+            layer = mod.LAYERS[slug]
+            own = {Path(f).name for f in layer["files"]}
+            for t in layer["tests"]:
+                named = {n for n in re.findall(r"[\w-]+\.py", (ROOT / t).read_text()) if n in progs}
+                self.assertLessEqual(named, own, "%s ships %s, which names %s" % (slug, t, sorted(named - own)))
+
+
 if __name__ == "__main__":
     unittest.main()
