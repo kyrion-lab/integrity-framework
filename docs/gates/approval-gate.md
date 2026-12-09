@@ -27,8 +27,10 @@ It lets through everything else, and quoted text (`echo 'terraform apply'`): onl
   (`HARNESS_APPROVAL_SIGNING_KEY`). The gate verifies the signature against an `allowed_signers` file. With an
   `ed25519-sk` key (a FIDO key such as a YubiKey) every signature needs a physical touch.
 
-An approval covers one exact command (sha256 of its stripped text), lasts 10 minutes (`HARNESS_APPROVAL_TTL`),
-and is moved to `used/` by the first run it lets through.
+An approval covers one exact command (sha256 of its exact text, no trimming), lasts 10 minutes (`HARNESS_APPROVAL_TTL`, capped at 600 s by the gate whatever the signed lifetime),
+and is moved to `used/` by the first run it lets through; the hash of the consumed record is kept there, so the
+same record is never accepted twice. Bash control words (`if`, `while`, `do`, `!`, `{`) in front of a risky
+command do not hide it.
 
 ## Setup
 

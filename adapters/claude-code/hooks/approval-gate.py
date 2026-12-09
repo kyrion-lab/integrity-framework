@@ -9,8 +9,9 @@ Panel / Readback / Key, in three lines:
 - Key: the approval is an SSH signature (ssh-keygen -Y sign) over the command hash and an expiry. With an
   `ed25519-sk` key the signature needs a physical touch; the agent holds no such key and cannot sign.
 
-An approval is bound to the exact command (sha256 of the stripped text), expires (default 600 s) and is
-consumed by the first run it lets through (moved to the `used/` directory).
+An approval is bound to the exact command (sha256 of the exact text, no trimming), expires (600 s at most: the gate
+caps any longer signed lifetime) and is consumed by the first run it lets through (the exact verified record is
+moved to `used/` and its hash is kept there, so the same record is never accepted twice).
 
 Environment:
 - HARNESS_APPROVAL_PATTERNS   extra risky patterns, one regex per line (matched at the start of a simple
@@ -46,6 +47,9 @@ DISABLE_ENV = "HARNESS_APPROVAL_GATE_DISABLE"
 NAMESPACE = "harness-approval"
 IDENTITY = "approver"
 PREFIXES = {"sudo", "command", "env", "nice", "nohup", "time", "exec"}
+# Bash control words that can sit in front of a command: `if terraform apply`, `while ...; do kubectl delete`.
+CONTROL = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "}", "time"}
+MAX_TTL = 600  # hard ceiling, whatever lifetime the signer put in the record
 # Production, money, destructive. Deliberately short: extend with HARNESS_APPROVAL_PATTERNS.
 BUILTIN = [
     r"terraform\s+(?:\S+\s+)*?(?:apply|destroy)\b",
@@ -71,7 +75,7 @@ def signers_file() -> str:
 
 
 def command_sha(cmd: str) -> str:
-    return hashlib.sha256(cmd.strip().encode("utf-8")).hexdigest()
+    return hashlib.sha256(cmd.encode("utf-8")).hexdigest()
 
 
 def signed_message(sha: str, expires: int) -> bytes:
@@ -98,7 +102,7 @@ def risky(cmd: str):
     pats = patterns()
     for words in cmds:
         i = 0
-        while i < len(words) and (words[i] in PREFIXES or re.match(r"^\w+=", words[i])):
+        while i < len(words) and (words[i] in PREFIXES or words[i] in CONTROL or re.match(r"^\w+=", words[i])):
             i += 1
         line = " ".join(words[i:])
         for p in pats:
@@ -108,17 +112,24 @@ def risky(cmd: str):
 
 
 def valid_approval(sha: str) -> bool:
-    """True when a signed, unexpired approval for this exact command exists; the approval is consumed."""
-    path = os.path.join(approval_dir(), "granted", sha + ".json")
+    """True when a signed, unexpired approval for this exact command exists; the approval is consumed.
+    The bytes are read once, those bytes are verified, and exactly those bytes are consumed."""
+    base = approval_dir()
+    path = os.path.join(base, "granted", sha + ".json")
     try:
-        with open(path, encoding="utf-8") as h:
-            rec = json.load(h)
+        with open(path, "rb") as h:
+            raw = h.read()
+        rec = json.loads(raw.decode("utf-8"))
         expires = int(rec["expires"])
         sig = str(rec["signature"])
     except Exception:
         return False
-    if rec.get("sha256") != sha or expires < time.time():
-        return False
+    rec_hash = hashlib.sha256(raw).hexdigest()
+    used = os.path.join(base, "used")
+    final = os.path.join(used, "%s-%s.json" % (sha, rec_hash[:32]))
+    now = time.time()
+    if rec.get("sha256") != sha or expires < now or expires > now + MAX_TTL or os.path.exists(final):
+        return False  # wrong command, expired, lifetime above the ceiling, or this record was already used
     try:
         with tempfile.TemporaryDirectory() as tmp:
             sigpath = os.path.join(tmp, "sig")
@@ -130,12 +141,18 @@ def valid_approval(sha: str) -> bool:
                 input=signed_message(sha, expires), capture_output=True, timeout=15)
     except Exception:
         return False
-    if res.returncode != 0:
-        return False
+    if res.returncode != 0 or expires < time.time():
+        return False  # the check can take seconds: the deadline is read again after it
     try:
-        used = os.path.join(approval_dir(), "used")
         os.makedirs(used, exist_ok=True)
-        os.replace(path, os.path.join(used, "%s-%d.json" % (sha, int(time.time()))))  # single use
+        claim = os.path.join(used, ".claim-%s-%d" % (sha, os.getpid()))
+        os.replace(path, claim)  # atomic take: nobody else can consume this file now
+        with open(claim, "rb") as h:
+            taken = h.read()
+        if taken != raw or os.path.exists(final):
+            os.replace(claim, os.path.join(used, "%s-changed-%d.json" % (sha, time.time_ns())))
+            return False  # the file changed after the check, or a replay: refuse, keep the evidence
+        os.replace(claim, final)  # single use, recorded by the hash of the verified record
     except OSError:
         return False  # cannot consume: refuse rather than leave a replayable approval
     return True
@@ -146,7 +163,7 @@ def file_pending(sha: str, cmd: str, cwd: str, why: str) -> None:
         d = os.path.join(approval_dir(), "pending")
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, sha + ".json"), "w", encoding="utf-8") as h:
-            json.dump({"sha256": sha, "command": cmd.strip(), "cwd": cwd, "matched": why,
+            json.dump({"sha256": sha, "command": cmd, "cwd": cwd, "matched": why,
                        "created": int(time.time())}, h)
     except Exception:
         pass

@@ -62,7 +62,7 @@ def sign(rec: dict) -> int:
     if not key:
         print("HARNESS_APPROVAL_SIGNING_KEY is not set: nothing to sign with", file=sys.stderr)
         return 2
-    expires = int(time.time()) + int(os.environ.get("HARNESS_APPROVAL_TTL", "600"))
+    expires = int(time.time()) + min(int(os.environ.get("HARNESS_APPROVAL_TTL", "600")), 600)  # the gate caps at 600 s anyway
     msg = ("%s sha256=%s expires=%d\n" % (NAMESPACE, rec["sha256"], expires)).encode()
     with tempfile.TemporaryDirectory() as tmp:
         res = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", key, "-n", NAMESPACE],
