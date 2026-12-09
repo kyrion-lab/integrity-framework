@@ -49,11 +49,45 @@ CRATES = os.environ.get("HARNESS_CRATES_REGISTRY", "https://crates.io/api/v1/cra
 
 START = r"(?:^|[;&|(`]|\$\()\s*(?:\w+=\S+\s+)*(?:sudo\s+)?"
 INSTALL = re.compile(START + r"((?:npm|pnpm|yarn|bun)\s+(?:install|i|add)|(?:pip3?|uv\s+pip|python3?\s+-m\s+pip)\s+install"
-                     r"|cargo\s+(?:install|add))\b([^;&|`)\n]*)")
+                     r"|cargo\s+(?:install|add))\b([^;&|`)\n]*)", re.M)
 PIPE_SHELL = re.compile(r"\b(?:curl|wget)\b[^;&\n]*\|\s*(?:sudo\s+)?(?:\w*/)?(?:sh|bash|zsh|dash)\b")
 PROC_SUBST = re.compile(r"\b(?:sh|bash|zsh|dash)\s+<\(\s*(?:curl|wget)\b")
 VALUE_FLAGS = {"-r", "--requirement", "-e", "--editable", "-c", "--constraint", "--registry", "--index-url",
-               "-i", "--extra-index-url", "--version", "--vers", "--git", "--path", "--root", "-p", "--package"}
+               "-i", "--extra-index-url", "--version", "--vers", "--git", "--path", "--root", "-p", "--package",
+               "--tag", "--prefix", "--save-prefix", "--cwd", "--workspace", "-w", "--target", "-t", "--platform",
+               "--python", "--python-version", "--index", "-f", "--find-links", "--proxy", "--cache-dir", "--features",
+               "-F", "--bin", "--branch", "--rev", "--profile", "--target-dir", "--manifest-path", "--only-binary"}
+
+
+def clean(cmd):
+    """(without comments, without comments and quoted text): a comment or a quoted string is text, not a command."""
+    plain, bare, quote, prev = [], [], None, " "
+    i = 0
+    while i < len(cmd):
+        c = cmd[i]
+        if quote:
+            plain.append(c)
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and i + 1 < len(cmd):
+                plain.append(cmd[i + 1])
+                i += 1
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            plain.append(c)
+            bare.append(c)
+        elif c == "#" and (prev.isspace() or prev in ";&|("):
+            while i < len(cmd) and cmd[i] != "\n":
+                i += 1
+            continue
+        else:
+            plain.append(c)
+            bare.append(c)
+        prev = c
+        i += 1
+    return "".join(plain), "".join(bare)
 
 
 def packages(line):
@@ -111,7 +145,8 @@ def unknown(kind, name):
 
 def detect(cmd):
     """(pattern, detail) for the first thing to refuse, else None."""
-    if PIPE_SHELL.search(cmd) or PROC_SUBST.search(cmd):
+    cmd, bare = clean(cmd)
+    if PIPE_SHELL.search(bare) or PROC_SUBST.search(bare):
         return "download piped into a shell", "remote script run unread"
     found = packages(cmd)
     if len(found) > MAX_PACKAGES:
