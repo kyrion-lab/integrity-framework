@@ -239,6 +239,20 @@ for _g, (_ev, _m, _what, _extra) in GATES.items():
         "tests": ["tests/test_%s_gate.py" % _g.replace("-", "_")],
     }
 
+# layer 20, Restore (brief 140)
+LAYERS["restore"] = {
+    "title": "Restore",
+    "what": "Nightly borg backup to a repository you choose (systemd user units written, never enabled) and a "
+            "test that restores the latest archive into a throwaway directory and compares it with the source.",
+    "doc": "docs/restore.md",
+    "files": ["adapters/claude-code/restore/restore.py"],
+    "hooks": [],
+    "tests": ["tests/test_restore.py"],
+    "limits": ["Needs `borg` on PATH; the round-trip tests skip without it. The units are written to "
+               "`~/.config/systemd/user` and never enabled: you run the printed `systemctl --user enable` line. "
+               "The tool is installed at `~/.claude/integrity/restore/adapters/claude-code/restore/restore.py`."],
+}
+
 IMPORT_LIMIT = ("The build proves the copied framework modules by loading every Python file once, at top level: "
                 "a module imported only inside a function, under `if __name__ == \"__main__\"`, or by name "
                 "through importlib behind an `except ImportError`, is not proven by that load. The layer's own "
