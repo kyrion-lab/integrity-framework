@@ -58,6 +58,13 @@ original bytes back, whatever order the layers were removed in. The
 backups the installer wrote are deleted after the last layer goes, only when
 `settings.json` matches the state before the first layer.
 
+## Known limits
+
+- A `settings.json` in CRLF comes back in LF after a full uninstall.
+- An install made before this version, uninstalled out of order, may not get its original bytes back (the JSON stays correct).
+- If a write fails during the final restore, running the uninstall again does not retry the restore (the hooks are already removed).
+- A `settings.json` that is a symlink to a missing target: the uninstall removes the link and leaves the target it created.
+
 ## Check it
 
 ```

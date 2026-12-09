@@ -202,6 +202,22 @@ class LayerLoop(unittest.TestCase):
         self.assertEqual(self.calls[-1], ("gate-grep-quantifier", "--desinstaller"))
         self.assertIn("the units this run added were removed again", out)
 
+    def test_unit_that_wired_then_failed_comes_off_too(self):
+        wired = set()  # the registries on disk
+        self.mod.installed = lambda unit: unit in wired
+
+        def fake(unit, *opt):
+            if opt:
+                wired.discard(unit)
+                return True
+            wired.add(unit)  # wires, then fails on its final write
+            return unit != "gate-set-e-inert"
+        rc, out = self.run_layer(fake)
+        self.assertEqual(rc, 1)
+        self.assertEqual(wired, set())
+        self.assertIn(("gate-set-e-inert", "--desinstaller"), self.calls)
+        self.assertIn("the units this run added were removed again", out)
+
     def test_home_locked_before_reading_state_and_through_the_layer(self):
         def free():  # True when another open of $HOME can take the lock now
             fd = os.open(self.tmp.name, os.O_RDONLY)

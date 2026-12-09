@@ -76,7 +76,7 @@ def install(layer):
     if not layer["units"]:
         say("%s: not built yet, skipped" % name(layer))
         return True
-    added, ok, unit = [], False, None
+    added, ok, unit, was = [], False, None, True
     try:
         for unit in layer["units"]:
             was = installed(unit)
@@ -88,10 +88,13 @@ def install(layer):
             ok = True
     finally:
         if not ok:  # a failed unit or an exception: the units this run added come off again
-            left = undo(added)
+            # the unit that just failed may have written its registry and wired its hooks before failing
+            todo = added + ([unit] if unit and not was and unit not in added and installed(unit) else [])
+            left = undo(todo)
             say("%s: FAILED on %s; " % (name(layer), unit) + (
                 "ROLLBACK FAILED, still installed: %s (see the messages above)" % ", ".join(left) if left
-                else "the units this run added were removed again"))
+                else "the units this run added were removed again" if todo
+                else "no unit of this run was left installed"))
     if ok:
         say("%s: installed (%s)" % (name(layer), ", ".join(layer["units"])))
     return ok
