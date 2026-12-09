@@ -1,6 +1,32 @@
-"""_context.py: current context size of a Claude Code transcript (JSONL), shared by the token-budget gates."""
+"""_context.py: helpers shared by the token-budget gates: the current context size of a Claude Code transcript
+(JSONL), and a quote-aware split of a Bash command line into simple commands."""
 import json
 import os
+import shlex
+
+
+def simple_commands(cmd):
+    """Split a Bash command line into simple commands (lists of words), honouring quotes: `;` `&` `|` `(` `)`
+    and an unquoted newline separate commands; the same characters inside quotes are plain text. Returns None
+    when the line does not parse (unbalanced quote): the caller decides."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
+        lex.whitespace = " \t\r"
+        lex.whitespace_split = True
+        words = list(lex)
+    except ValueError:
+        return None
+    out, cur = [], []
+    for w in words:
+        if w and set(w) <= set(";&|()\n"):
+            if cur:
+                out.append(cur)
+            cur = []
+        else:
+            cur.append(w)
+    if cur:
+        out.append(cur)
+    return out
 
 
 def context_of(path):
@@ -22,7 +48,9 @@ def context_of(path):
                 d = json.loads(raw)
             except ValueError:
                 continue
-            msg = d.get("message") if isinstance(d, dict) else None
+            if not isinstance(d, dict):
+                continue
+            msg = d.get("message")
             use = msg.get("usage") if isinstance(msg, dict) else None
             if d.get("type") == "assistant" and isinstance(use, dict):
                 return sum(int(use.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
