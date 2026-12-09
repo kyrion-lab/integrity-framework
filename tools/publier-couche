@@ -176,6 +176,9 @@ GATES = {
     "subagent-ceiling": ("PreToolUse", "", "A sub-agent past its context ceiling starts nothing new: soft step "
                          "(commit, report, hand back only), then hard step (hand back only).",
                          [HOOKS + "/_context.py"]),
+    "relaunch-threshold": ("PreToolUse", "Agent|Task|Bash", "Past a context threshold the main session launches "
+                           "nothing new (no sub-agent, no headless `claude -p`): finish, hand off, restart.",
+                           [HOOKS + "/_context.py"]),
 }
 for _g, (_ev, _m, _what, _extra) in GATES.items():
     _doc = "docs/gates/%s-gate.md" % _g

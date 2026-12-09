@@ -113,6 +113,15 @@
             "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/subagent-ceiling-gate.py"
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HARNESS_HOME/adapters/claude-code/hooks/relaunch-threshold-gate.py"
+          }
+        ]
       }
     ]
   }
