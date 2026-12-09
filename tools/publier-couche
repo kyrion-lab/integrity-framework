@@ -172,6 +172,8 @@ GATES = {
                             "the truth (false success, false failure).", []),
     "workflow": ("PreToolUse", "Workflow", "Checks a `Workflow` script before it runs: no deterministic job "
                  "handed to sub-agents, no unbounded fan-out.", []),
+    "install-supply": ("PreToolUse", "Bash", "Refuses a download piped into a shell and an install of a package "
+                       "the registry does not know (invented name); optional exact-version rule.", []),
 }
 for _g, (_ev, _m, _what, _extra) in GATES.items():
     _doc = "docs/gates/%s-gate.md" % _g
